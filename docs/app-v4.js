@@ -312,7 +312,7 @@ function coordinateEquations(m,U){
  const u=mn(U),N=m.N,M=m.segments.length;
  return [["Velocity field V(x,y,z) (m/s)", "Vx(x,y,z) = "+u+" + "+u+" Σ σⱼ* Iⱼx(x,y,z)"+(M?" + "+u+" Σ Wₖx(x,y,z)":"")+"\nVy(x,y,z) = "+u+" Σ σⱼ* Iⱼy(x,y,z)"+(M?" + "+u+" Σ Wₖy(x,y,z)":"")+"\nVz(x,y,z) = "+u+" Σ σⱼ* Iⱼz(x,y,z)"+(M?" + "+u+" Σ Wₖz(x,y,z)":"")],
  ["Coordinate functions · "+N+" panels"+(M?", "+M+" vortex segments":""),"For each panel j with centroid (aⱼ,bⱼ,cⱼ), Rⱼ²=(x−aⱼ)²+(y−bⱼ)²+(z−cⱼ)². Far-field Iⱼx=Aⱼ(x−aⱼ)/(4πRⱼ³), Iⱼy=Aⱼ(y−bⱼ)/(4πRⱼ³), Iⱼz=Aⱼ(z−cⱼ)/(4πRⱼ³). Near-field Iⱼ uses the triangular edge and solid-angle terms in Mathematical analysis. Vortex terms use the same coordinate P=(x,y,z)."],
- ["Numerical field, not a polynomial","The source strengths and vertex coordinates come from the current geometry and boundary-condition solve. Download the complete coordinate function with those constants; it evaluates the same velocity field at any exterior (x,y,z)."]];
+ ["Meaning of the symbols","Σ means add all contributions. σⱼ* is the normalized source strength of panel j; Iⱼ is its coordinate-dependent influence; Wₖ is the induced velocity of vortex segment k divided by U∞. The source strengths and vertex coordinates are solved from the current geometry. For simple closed-form equations, choose Analytical mode."]];
 }
 function downloadMath(name,header,rows){const url=URL.createObjectURL(new Blob([header.join(",")+"\n"+rows.map(r=>r.join(",")).join("\n")],{type:"text/csv"})),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 $("panelExport").onclick=()=>{const m=pointResult?.math;if(m?.rows)downloadMath("AeroLab_point_panels.csv",["panel","ax","ay","az","bx","by","bz","cx","cy","cz","sigma_over_U","area","kernel","Ix","Iy","Iz","sigmaIx","sigmaIy","sigmaIz"],m.rows)};
@@ -332,3 +332,5 @@ function elementMath(q){const model=$("flowModel").value,U=num("eu"),Q=num("eq")
 function performanceMath(U,r,b,S,a,Re,ar,co){mathText("perfMath",[["Dynamic pressure & Reynolds number","q = ½ρU∞² = "+mn(.5*r*U*U)+" Pa; Re = ρU∞c/μ = "+mn(Re)+"; μ = 1.81×10⁻⁵ Pa·s"],["Geometry","c = S/b = "+mn(S/b)+" m; "+(ar?"AR = b²/S = "+mn(ar):"2D section coefficients")],["Lift & drag","L = qSCₗ = "+mn(.5*r*U*U*S*co.cl)+" N; D = qSCᴅ = "+mn(.5*r*U*U*S*co.cd)+" N; L/D = Cₗ/Cᴅ = "+mn(co.ld)],["Model","Cₗ and Cᴅ are low-order empirical estimates at α = "+mn(a)+"°, not experimental measurements."]])}
 
 $("equationExport").onclick=()=>{if(!pointResult?.math)return;const source=AeroCoordinateExport.python(pointResult.math,activeCfg.U);const url=URL.createObjectURL(new Blob([source],{type:"text/plain"})),a=document.createElement("a");a.href=url;a.download="AeroLab_velocity_field.py";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+
+$("modelMode").onchange=()=>{if($("modelMode").value==="analytical")location.href="analytical.html?v=4.4"};
