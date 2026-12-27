@@ -5,6 +5,10 @@ for(const shape of ['aircraft','wing','sphere','cube','cylinder','ellipsoid']){
  const c={...cfg,shape,size:shape==='aircraft'?8:2},base=read(shape+'-mesh'),solver=read(shape+'-solver-v3'),m=P.geometry(base,solver,c),s=P.solve3D(m,c);
  assert(s.flow.vel.every(Number.isFinite));assert(s.flow.paths.length>10);assert(Math.abs(s.flow.sourceNet)<1e-6);assert(s.flow.bc<.03);
  let p=m.centers.slice(0,3),n=m.panelNormals.slice(0,3),q=s.probe(p,n);assert(q.velocity.every(Number.isFinite)&&q.curl.every(Number.isFinite)&&Number.isFinite(q.div)); 
+ assert(q.math&&q.J.length===3&&q.h>0);
+ if(shape==='sphere'){const a=c.size/2,point=[0,2*a,0],d=s.describe(point);assert.equal(d.kind,'sphere');assert(Math.abs(s.field(point)[0]-(1+d.factor))<1e-12);assert(Math.abs(d.factor-1/16)<1e-12)}else{
+  const d=s.describe(q.sample),sum=P.add(P.add([1,0,0],d.sources),d.wake);assert(P.norm(P.sub(sum,q.velocity))<1e-9);assert(d.rows.length===m.panels);assert(d.rows.every(row=>row.length===19));assert(d.segments.every(row=>row.length===12));
+ }
  assert.deepEqual(m.points.slice(0,3),P.pitch(m.bodyPoints.slice(0,3),cfg.alpha));
  console.log(shape,'panels',m.panels,'paths',s.flow.paths.length,'wake paths',s.flow.wake.length,'boundary residual / U',s.flow.bc.toPrecision(3));
 }

@@ -138,10 +138,17 @@ function solve3D(mesh,cfg,progress=()=>{}){
  const paths=seeds.map(p=>trace(p)).filter(Boolean),wake=[];
  if(vortex.tips.length&&Math.abs(gamma)>.005)for(let q of vortex.tips)for(let i=0;i<3;i++){
  let a=i*2*PI/3,rad=Math.max(vortex.core*2.3,.065*cfg.chord),seed=add(q,[.75*cfg.chord,rad*Math.cos(a),rad*Math.sin(a)]);let t=trace(seed,true);if(t)wake.push(t)}
+ function describe(p){
+ if(analytic){const a=cfg.size/2,r=Math.max(norm(p),a+.000001);return {kind:"sphere",a,r,factor:a**3/(2*r**3)}}
+ let sources=[0,0,0],wake=[0,0,0],rows=[],segments=[];
+ for(let [i,[a,b]] of vortex.segments.entries()){let v=vortexSegment(p,a,b,gamma,vortex.core);wake=add(wake,v);segments.push([i+1,...a,...b,gamma,vortex.core,...v])}
+ for(let j=0;j<N;j++){let t=panels[j],r=sub(p,t.cen),far=dot(r,r)>t.r2;influence(p,t,tmp);let v=mul(tmp,sigma[j]);sources=add(sources,v);rows.push([j+1,...t.a,...t.b,...t.c,sigma[j],t.area,far?"monopole":"triangle",...tmp,...v])}
+ return {kind:"panels",sources,wake,rows,segments,N,gamma,core:vortex.core}
+ }
  function probe(p,n){const offset=Math.max(.004*E,.012*cfg.chord),q=add(p,mul(n,offset)),v=field(q),h=Math.max(E*.0005,.0001),J=[];
  for(let k=0;k<3;k++){let d=[0,0,0];d[k]=h;let aa=field(add(q,d)),bb=field(sub(q,d));J.push(mul(sub(aa,bb),.5/h))}
- return {position:p,sample:q,normal:n,velocity:v,div:J[0][0]+J[1][1]+J[2][2],curl:[J[1][2]-J[2][1],J[2][0]-J[0][2],J[0][1]-J[1][0]],offset}}
- return {mesh,flow:{alpha:cfg.alpha,paths,wake,vel,cp,bc,sourceNet,gamma,stall:co.stall,co},probe,field,panels}
+ return {position:p,sample:q,normal:n,velocity:v,div:J[0][0]+J[1][1]+J[2][2],curl:[J[1][2]-J[2][1],J[2][0]-J[0][2],J[0][1]-J[1][0]],offset,h,J,math:describe(q)}}
+ return {mesh,flow:{alpha:cfg.alpha,paths,wake,vel,cp,bc,sourceNet,gamma,stall:co.stall,co},probe,field,panels,describe}
 }
 // Hess–Smith 2D panel solver, constant sources and global vortex sheet.
 function solve2D(cfg){
@@ -156,7 +163,7 @@ function solve2D(cfg){
  function inside(p){let yes=false;for(let i=0,j=poly.length-2;i<poly.length-1;j=i++){let a=poly[i],b=poly[j];if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])yes=!yes}return yes}
  const cl=-panels.reduce((s,p,i)=>s+cp[i]*p.len*p.n[1],0)/cfg.chord;
  let paths=[],c=cfg.chord;for(let j=0;j<29;j++){let p=[-1.45*c,(-1.12+2.24*j/28)*c],path={p:p.slice(),t:[0],s:[norm(field(p))]};let time=0;for(let k=0;k<400;k++){let v=field(p),mag=norm(v);if(!Number.isFinite(mag)||mag<.01||mag>100)break;let d=Math.min(...panels.map(t=>norm(sub(t.c,p)))),step=clamp(.40*d,.004*c,.035*c),mid=add(p,mul(v,.5*step/mag)),vv=field(mid),next=add(p,mul(unit(vv),step));if(inside(mid)||inside(next))break;if(next[0]>1.9*c||next[0]<-1.7*c||Math.abs(next[1])>1.5*c)break;time+=step/Math.max(norm(vv),.01);p=next;path.p.push(...p);path.t.push(time);path.s.push(norm(vv))}if(path.t.length>3)paths.push(path)}
- return {poly,panels,vt,cp,cl,bc,gamma:q[N]*panels.reduce((s,p)=>s+p.len,0),paths,field,inside}
+ return {poly,panels,vt,cp,cl,bc,gamma:q[N]*panels.reduce((s,p)=>s+p.len,0),paths,field,inside,sourceStrengths:Array.from(q.slice(0,N)),vortexStrength:q[N]}
 }
 const api={clamp,dot,add,sub,mul,norm,unit,cross,pitch,camber,foil,coefficients,solve,geometry,solve3D,solve2D,makePanel,influence,vortexSegment};
 if(typeof module!=="undefined")module.exports=api;else root.AeroPhysics=api
