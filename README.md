@@ -1,5 +1,15 @@
 # AeroLab — Live Aerodynamics Laboratory
 
+## AeroLab V4.5 — Aerodynamic visualization upgrades
+
+[2D potential-flow lab](https://abdelrahman-ashraf1886.github.io/AeroLab/potential-v45.html) · [Analytical wind tunnel](https://abdelrahman-ashraf1886.github.io/AeroLab/analytical.html?v=4.5) · [3D field lab](https://abdelrahman-ashraf1886.github.io/AeroLab/field-v4.html?v=4.5)
+
+- Eight elementary/superposed flow modes plus arbitrary user-entered 2D potential and/or stream functions; numerical gradient evaluation, exact XY probes, colored solid/dashed contours, velocity arrows and isolated stagnation-point markers.
+- Rankine half-body with exact stagnation position and dividing streamline; uniform + doublet cylinder with excluded solid interior.
+- Ideal sphere/cylinder surface pressure coefficient versus angle; export CSV or overlay external matching reference data. Reference data is not supplied or independently validated.
+- Optional quadrature convergence table for Gauss, Stokes and Green I; consistency is not a proof of physical fidelity.
+- Regression: `node tools/verify-v45.cjs`. Web edition only; Python desktop remains V3.1.
+
 ## AeroLab V4.4 — Analytical and numerical wind tunnels
 
 [Analytical wind tunnel](https://abdelrahman-ashraf1886.github.io/AeroLab/analytical.html) · [3D prescribed field lab](https://abdelrahman-ashraf1886.github.io/AeroLab/field-v4.html) · [Numerical wind tunnel](https://abdelrahman-ashraf1886.github.io/AeroLab/test-v4.html)
