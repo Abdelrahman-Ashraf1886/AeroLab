@@ -1,10 +1,10 @@
 # AeroLab — Live Aerodynamics Laboratory
 
-## AeroLab V4.2 — Mathematical analysis and educational visualization
+## AeroLab V4.3 — Mathematical analysis and educational visualization
 
 [3D prescribed field lab](https://abdelrahman-ashraf1886.github.io/AeroLab/field-v4.html) · [V4.1 wind tunnel](https://abdelrahman-ashraf1886.github.io/AeroLab/test-v4.html)
 
-Manually enter a velocity field and inspect exact world XYZ, divergence, curl, streamlines, optional zero-divergence contours, and rectangular/cylindrical/spherical control-volume flux measurements. Explore aerodynamic phenomena through adjustable educational flow presets and direct physical measurements. V4.2 adds live point-specific governing equations, exact sampling coordinates, panel and vortex contribution exports, centered derivative formulas and collapsible equations in the 2D section, elementary flows, performance and prescribed-field views. Automated numerical verification is maintained separately from the student interface. Run `node tools/verify-v4.cjs`; see [verification record](V4_VALIDATION.md). V4.2 additions are browser-only; desktop remains V3.1.
+Manually enter a velocity field and inspect exact world XYZ, divergence, curl, streamlines, optional zero-divergence contours, and rectangular/cylindrical/spherical control-volume flux measurements. Explore aerodynamic phenomena through adjustable educational flow presets and direct physical measurements. V4.3 explicitly displays Vx(x,y,z), Vy(x,y,z), Vz(x,y,z), with numeric coefficients for the sphere and full downloadable Python coordinate functions for panel/vortex models. V4.2 adds live point-specific governing equations, exact sampling coordinates, panel and vortex contribution exports, centered derivative formulas and collapsible equations in the 2D section, elementary flows, performance and prescribed-field views. Automated numerical verification is maintained separately from the student interface. Run `node tools/verify-v4.cjs` and `node tools/verify-coordinate-export.cjs` (requires Python 3); see [verification record](V4_VALIDATION.md). V4.3 additions are browser-only; desktop remains V3.1.
 
 
 ## AeroLab V3.1 for desktop and browser

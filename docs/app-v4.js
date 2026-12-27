@@ -175,7 +175,7 @@ $("closePoint").onclick=()=>{$("pointTap").hidden=true;$("reopenPoint").hidden=f
 async function load(){
  clearTimeout(solveTimer);if(!numberValid(["speed","angle","rho","bodySize","tSpan","tChord"]))return;
  const cfg=readConfig(),my=++token; if(worker)worker.terminate();worker=null;clearPoint();$("loader").classList.remove("hidden");$("loader").textContent="Preparing geometry…";$("liveText").textContent="Solving";$("sceneTitle").textContent=names[cfg.shape];$("tnasa").href=nasa[cfg.code];$("stallTunnel").hidden=true;
- try{const [base,solver]=await Promise.all([getFile(cfg.shape+"-mesh.json.gz"),getFile(cfg.shape+"-solver-v3.json.gz")]);if(my!==token)return;worker=new Worker("worker-v4.js?v=4.2");
+ try{const [base,solver]=await Promise.all([getFile(cfg.shape+"-mesh.json.gz"),getFile(cfg.shape+"-solver-v3.json.gz")]);if(my!==token)return;worker=new Worker("worker-v4.js?v=4.3");
  worker.onmessage=e=>{let m=e.data;if(m.token!==token)return;if(m.type==="progress")$("loader").textContent=m.message;else if(m.type==="error"){$("loader").textContent=m.message;$("liveText").textContent="Unable to solve"}else if(m.type==="result"){let change=!mesh||shape!==cfg.shape;mesh=m.mesh;flow=m.flow;shape=cfg.shape;activeCfg=cfg;scale=Math.max(...mesh.bounds);if(change)setCamera($("camera").value);elapsed=0;prepareLines();uploadMesh();refreshReadouts();$("loader").classList.add("hidden");$("liveText").textContent=running?"LIVE · steady field":"PAUSED"}else if(m.type==="probe"&&m.request===requestId){pointResult=m.result;showProbe()}else if(m.type==="exact"&&m.request===requestId){if(m.error){clearPoint();$("probe").textContent=m.error}else{selectedPoint={p:m.result.position,n:[0,0,0]};pointResult=m.result;showProbe();$("pointTap").hidden=false}}};
  worker.onerror=e=>{$("loader").textContent=e.message||"Worker failed";$("liveText").textContent="Unable to solve"};worker.postMessage({type:"solve",token:my,base,solver,cfg});
  }catch(e){if(my!==token)return;$("loader").textContent=e.message;$("liveText").textContent="Unavailable";console.error(e)}
@@ -282,19 +282,14 @@ $("clearRef").onclick=()=>{referencePolar=[];$("refCsv").value="";$("refStatus")
 function mathText(id,lines){const root=$(id);root.replaceChildren();for(const [label,value] of lines){const h=document.createElement("strong"),p=document.createElement("div");h.textContent=label;p.className="eq-line";p.textContent=value;root.append(h,p)}}
 function mvec(v){return "("+v.map(x=>Number.isFinite(x)?Number(x.toPrecision(10)).toString():"—").join(", ")+")"}
 function mn(x){return Number.isFinite(x)?Number(x.toPrecision(10)).toString():"—"}
-function clearWindMath(){for(let id of ["windMath","mathDetail"]){$(id).textContent="Select a surface or exact exterior point in the wind tunnel."}$("panelExport").hidden=true;$("vortexExport").hidden=true}
+function clearWindMath(){for(let id of ["windMath","mathDetail"]){$(id).textContent="Select a surface or exact exterior point in the wind tunnel."}$("panelExport").hidden=true;$("vortexExport").hidden=true;$("equationExport").hidden=true}
 function renderWindMath(q,U){
  const p=q.sample||q.position,v=vmul(q.velocity,U),m=q.math,h=q.h,J=q.J||[],n=q.normal,sp=norm(v),cp=1-dot(q.velocity,q.velocity);
  if(!m)return;
  const lines=[["Evaluation coordinate P (m)",mvec(p)],["Freestream", "U∞ = "+mn(U)+" m/s along +X"]];
  if(!q.exact)lines.push(["Surface sampling", "P = P_surface + δ n;  P_surface = "+mvec(q.position)+"; δ = "+mn(q.offset)+" m; n = "+mvec(n)]);
- if(m.kind==="sphere"){
- lines.push(["Analytical sphere field", "r = max(√(x²+y²+z²), a+10⁻⁶ m); a = "+mn(m.a)+" m; r = "+mn(m.r)+" m; k = a³/(2r³) = "+mn(m.factor)],
- ["Velocity components", "Vx = U∞[1 + k(1 − 3x²/r²)]\nVy = −3U∞kxy/r²\nVz = −3U∞kxz/r²"]);
- }else{
- lines.push(["Numerical velocity field", "V(P) = U∞ [ eₓ + Σⱼ σⱼ* Iⱼ(P) + Σₖ Wₖ(P) ]"],
- ["Computed contributions (m/s)", "U∞eₓ = "+mvec([U,0,0])+"\nU∞ Σ σⱼ* Iⱼ = "+mvec(vmul(m.sources,U))+"\nU∞ Σ Wₖ = "+mvec(vmul(m.wake,U))]);
- }
+ lines.push(...coordinateEquations(m,U));
+ if(m.kind==="panels")lines.push(["Computed contributions (m/s)", "U∞eₓ = "+mvec([U,0,0])+"\nU∞ Σ σⱼ* Iⱼ = "+mvec(vmul(m.sources,U))+"\nU∞ Σ Wₖ = "+mvec(vmul(m.wake,U))]);
  lines.push(["Velocity (m/s)", "V(P) = "+mvec(v)],["Speed and direction","|V| = √(Vx² + Vy² + Vz²) = "+mn(sp)+" m/s\nV̂ = V/|V| "+(sp>1e-10?"= "+mvec(unit(v)):"(undefined at zero speed)")],["Pressure coefficient","Cp = 1 − (|V|/U∞)² = "+mn(cp)]);
  if(!q.exact)lines.push(["Normal flux","V·n = "+mn(dot(v,n))+" m/s;  ρV·n = "+mn(activeCfg.rho*dot(v,n))+" kg/(m²·s)"]);
  lines.push(["Continuity and vorticity","∇·V = ∂Vx/∂x + ∂Vy/∂y + ∂Vz/∂z = "+mn(q.div*U)+" s⁻¹; ∇×V = "+mvec(vmul(q.curl,U))+" s⁻¹"]); mathText("windMath",lines);
@@ -304,14 +299,26 @@ function renderWindMath(q,U){
  ["Regularized vortex segment", "W = Γ* (r₁×r₂) [r₀·(r̂₁−r̂₂)] / {4π[|r₁×r₂|² + ε²|r₀|²]}, r₁=P−A, r₂=P−B, r₀=B−A; Γ* = "+mn(m.gamma)+" m, core ε = "+mn(m.core)+" m. Γ = U∞Γ*."],
  ["Panel data","Download actual world-space panel vertices, source strengths, influence vectors and contributions for this point. The vortex file contains segment endpoints and normalized contributions."]);
  detail.push(["Centered derivatives", "∂V/∂xᵢ ≈ [V(P+h eᵢ) − V(P−h eᵢ)]/(2h), h = "+mn(h)+" m"],["Velocity gradient columns (s⁻¹)",J.map((r,i)=>"∂V/∂"+"xyz"[i]+" = "+mvec(vmul(r,U))).join("\n")],["Divergence and curl","∇·V = ∂Vx/∂x + ∂Vy/∂y + ∂Vz/∂z = "+mn(q.div*U)+" s⁻¹\n∇×V = (∂Vz/∂y−∂Vy/∂z, ∂Vx/∂z−∂Vz/∂x, ∂Vy/∂x−∂Vx/∂y) = "+mvec(vmul(q.curl,U))+" s⁻¹"],["Model assumptions","Steady, incompressible, inviscid educational model. Surface probes sample slightly outside the body; near-boundary derivatives are approximate. Pressure and stall are not viscous CFD predictions."]);
- mathText("mathDetail",detail);$("panelExport").hidden=m.kind!=="panels";$("vortexExport").hidden=m.kind!=="panels"||!m.segments.length;
+ mathText("mathDetail",detail);$("equationExport").hidden=false;$("panelExport").hidden=m.kind!=="panels";$("vortexExport").hidden=m.kind!=="panels"||!m.segments.length;
 }
-function appendPointMath(){const p=document.createElement("p");p.className="point-equation";p.textContent=pointResult.math?.kind==="sphere"?"Vx = U∞[1 + k(1 − 3x²/r²)]; Vy = −3U∞kxy/r²; Vz = −3U∞kxz/r²":"V(P) = U∞ [eₓ + Σ σⱼ* Iⱼ(P) + Σ Wₖ(P)]";$("pointContent").append(p)}
+function appendPointMath(){const p=document.createElement("p");p.className="point-equation";p.textContent=coordinateEquations(pointResult.math,activeCfg.U)[0][1];$("pointContent").append(p)}
+function coordinateEquations(m,U){
+ if(m.kind==="sphere"){
+  const C=U*m.a**3/2,R="r(x,y,z)",c=mn(C),u=mn(U);
+  return [["Velocity field V(x,y,z) (m/s)", "Vx(x,y,z) = "+u+" + "+c+"(r² − 3x²)/r⁵\nVy(x,y,z) = −"+mn(3*C)+"xy/r⁵\nVz(x,y,z) = −"+mn(3*C)+"xz/r⁵"],
+   ["Coordinate definition",R+" = max(√(x²+y²+z²), "+mn(m.a+.000001)+"); sphere radius a = "+mn(m.a)+" m. The small lower bound is the solver’s surface regularization."],
+   ["Exterior form (r = √(x²+y²+z²))","Vx = "+u+" + "+c+"(y²+z²−2x²)/(x²+y²+z²)^(5/2)\nVy = −"+mn(3*C)+"xy/(x²+y²+z²)^(5/2)\nVz = −"+mn(3*C)+"xz/(x²+y²+z²)^(5/2)"]];
+ }
+ const u=mn(U),N=m.N,M=m.segments.length;
+ return [["Velocity field V(x,y,z) (m/s)", "Vx(x,y,z) = "+u+" + "+u+" Σ σⱼ* Iⱼx(x,y,z)"+(M?" + "+u+" Σ Wₖx(x,y,z)":"")+"\nVy(x,y,z) = "+u+" Σ σⱼ* Iⱼy(x,y,z)"+(M?" + "+u+" Σ Wₖy(x,y,z)":"")+"\nVz(x,y,z) = "+u+" Σ σⱼ* Iⱼz(x,y,z)"+(M?" + "+u+" Σ Wₖz(x,y,z)":"")],
+ ["Coordinate functions · "+N+" panels"+(M?", "+M+" vortex segments":""),"For each panel j with centroid (aⱼ,bⱼ,cⱼ), Rⱼ²=(x−aⱼ)²+(y−bⱼ)²+(z−cⱼ)². Far-field Iⱼx=Aⱼ(x−aⱼ)/(4πRⱼ³), Iⱼy=Aⱼ(y−bⱼ)/(4πRⱼ³), Iⱼz=Aⱼ(z−cⱼ)/(4πRⱼ³). Near-field Iⱼ uses the triangular edge and solid-angle terms in Mathematical analysis. Vortex terms use the same coordinate P=(x,y,z)."],
+ ["Numerical field, not a polynomial","The source strengths and vertex coordinates come from the current geometry and boundary-condition solve. Download the complete coordinate function with those constants; it evaluates the same velocity field at any exterior (x,y,z)."]];
+}
 function downloadMath(name,header,rows){const url=URL.createObjectURL(new Blob([header.join(",")+"\n"+rows.map(r=>r.join(",")).join("\n")],{type:"text/csv"})),a=document.createElement("a");a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 $("panelExport").onclick=()=>{const m=pointResult?.math;if(m?.rows)downloadMath("AeroLab_point_panels.csv",["panel","ax","ay","az","bx","by","bz","cx","cy","cz","sigma_over_U","area","kernel","Ix","Iy","Iz","sigmaIx","sigmaIy","sigmaIz"],m.rows)};
 $("vortexExport").onclick=()=>{const m=pointResult?.math;if(m?.segments)downloadMath("AeroLab_point_vortices.csv",["segment","ax","ay","az","bx","by","bz","Gamma_over_U","core_m","Wx","Wy","Wz"],m.segments)};
 function sectionMath(p,v,note,idx=null){const c=sectionCfg,V=vmul(v,c.U),s=sectionSol;
- let lines=[["Point",note+"; (x,z) = "+mvec(p)+" m; U∞ = "+mn(c.U)+" m/s"],["Hess–Smith velocity","V/U∞ = (1,0) + Σ σⱼ* Iⱼ + γ* Σ R₉₀ Iⱼ;  R₉₀(u,w) = (−w,u)."],["Panel influence in local coordinates","Iⱼ = tⱼ ln[(ξ²+η²)/((ξ−ℓ)²+η²)]/(4π) + nⱼ Δθ/(2π); Δθ = wrapped [atan2(η,ξ−ℓ) − atan2(η,ξ)]."],["Boundary conditions","V·n = 0 at panel centers; trailing-edge tangential velocities have zero sum (Kutta condition)."]];
+ let lines=[["Point",note+"; (x,z) = "+mvec(p)+" m; U∞ = "+mn(c.U)+" m/s"],["Hess–Smith coordinate field","Vx(x,z) = U∞ [1 + Σ σⱼ* Iⱼx(x,z) − γ* Σ Iⱼz(x,z)]\nVy(x,y,z) = 0\nVz(x,z) = U∞ [Σ σⱼ* Iⱼz(x,z) + γ* Σ Iⱼx(x,z)]."],["Panel influence in local coordinates","Iⱼ = tⱼ ln[(ξ²+η²)/((ξ−ℓ)²+η²)]/(4π) + nⱼ Δθ/(2π); Δθ = wrapped [atan2(η,ξ−ℓ) − atan2(η,ξ)]."],["Boundary conditions","V·n = 0 at panel centers; trailing-edge tangential velocities have zero sum (Kutta condition)."]];
  if(idx!==null)lines.push(["Selected surface panel","Panel "+(idx+1)+" at center "+mvec(s.panels[idx].c)+" m: use collocation tangential velocity V = U∞ vₜ t; vₜ = "+mn(s.vt[idx])+", t = "+mvec(s.panels[idx].t)]);
  lines.push(["Circulation","Γ = U∞ γ* Σ ℓⱼ = "+mn(s.gamma*c.U)+" m²/s"],["Velocity and pressure","V = "+mvec(V)+" m/s; |V| = √(Vx²+Vz²) = "+mn(norm(V))+" m/s; Cp = 1−(|V|/U∞)² = "+mn(1-dot(v,v))]);
  mathText("sectionMath",lines)}
@@ -323,3 +330,5 @@ function elementMath(q){const model=$("flowModel").value,U=num("eu"),Q=num("eq")
  if(["Doublet","Superposition","Uniform + doublet"].includes(model))lines.push(["Doublet · d = K/(2π) = "+mn(K/(2*Math.PI)),"φ = dx/r²; ψ = −dy/r²; V = d(y²−x²,−2xy)/r⁴"]);
  lines.push(["Total field","Sum active contributions; Vx = ∂φ/∂x = ∂ψ/∂y, Vy = ∂φ/∂y = −∂ψ/∂x."],["Point values",q?"φ = "+mn(q.phi)+" m²/s; ψ = "+mn(q.psi)+" m²/s; V = "+mvec([q.u,q.v])+" m/s":"Masked point: no numerical evaluation."]);mathText("elementMath",lines)}
 function performanceMath(U,r,b,S,a,Re,ar,co){mathText("perfMath",[["Dynamic pressure & Reynolds number","q = ½ρU∞² = "+mn(.5*r*U*U)+" Pa; Re = ρU∞c/μ = "+mn(Re)+"; μ = 1.81×10⁻⁵ Pa·s"],["Geometry","c = S/b = "+mn(S/b)+" m; "+(ar?"AR = b²/S = "+mn(ar):"2D section coefficients")],["Lift & drag","L = qSCₗ = "+mn(.5*r*U*U*S*co.cl)+" N; D = qSCᴅ = "+mn(.5*r*U*U*S*co.cd)+" N; L/D = Cₗ/Cᴅ = "+mn(co.ld)],["Model","Cₗ and Cᴅ are low-order empirical estimates at α = "+mn(a)+"°, not experimental measurements."]])}
+
+$("equationExport").onclick=()=>{if(!pointResult?.math)return;const source=AeroCoordinateExport.python(pointResult.math,activeCfg.U);const url=URL.createObjectURL(new Blob([source],{type:"text/plain"})),a=document.createElement("a");a.href=url;a.download="AeroLab_velocity_field.py";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};

@@ -15,3 +15,5 @@
 .math-actions{display:flex;flex-wrap:wrap;gap:8px}
 .math-actions button{width:auto}
 .point-equation{font-family:ui-monospace,Consolas,monospace;color:#8ee9db!important;overflow-wrap:anywhere;border-top:1px solid #486474;padding-top:5px}
+
+.point-equation{white-space:pre-wrap}
