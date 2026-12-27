@@ -125,7 +125,7 @@ does not require internet except to open the NASA source links.
 
 ## Browser preview (GitHub Pages)
 
-Live test: **https://abdelrahman-ashraf1886.github.io/AeroLab/**
+Live test: **https://abdelrahman-ashraf1886.github.io/AeroLab/test.html**
 
 The static browser edition features GPU-rendered mesh geometry, animated
 solver-derived streamlines, interactive camera and surface probes, six AoA
