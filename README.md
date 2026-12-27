@@ -1,5 +1,12 @@
 # AeroLab — Live Aerodynamics Laboratory
 
+## AeroLab V4 — Visualize and verify
+
+[3D prescribed field lab](https://abdelrahman-ashraf1886.github.io/AeroLab/field-v4.html) · [V4 wind tunnel](https://abdelrahman-ashraf1886.github.io/AeroLab/test-v4.html)
+
+Manually enter a velocity field and inspect exact world XYZ, divergence, curl, streamlines, optional zero-divergence contours, and rectangular/cylindrical/spherical control-volume flux measurements. Compare numerical values with handwritten answers. No symbolic problem solving. Run `node tools/verify-v4.cjs`; see [verification record](V4_VALIDATION.md). V4 additions are browser-only; desktop remains V3.1.
+
+
 ## AeroLab V3.1 for desktop and browser
 
 [Launch V3 wind tunnel and airfoil tests](https://abdelrahman-ashraf1886.github.io/AeroLab/test-v3.html)
