@@ -143,6 +143,7 @@ python tools/export_web_data.py
 python -m http.server 8000 --directory docs
 ```
 
-Open http://localhost:8000/. WebGL2 and a modern browser with gzip
-DecompressionStream support are required. The export uses the same fixed
+Open http://localhost:8000/. A modern browser with gzip DecompressionStream support is required.
+WebGL2 provides GPU acceleration; a depth-aware Canvas software fallback is
+used where WebGL is unavailable. The export uses the same fixed
 NACA 2412 airframe as the default desktop experiment.

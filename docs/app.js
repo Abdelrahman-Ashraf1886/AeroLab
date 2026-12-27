@@ -19,10 +19,12 @@ async function getFile(name){
  const d=JSON.parse(new TextDecoder().decode(b));cache.set(name,d);return d;
 }
 const canvas=$("scene"),gl=canvas.getContext("webgl2",{antialias:true,alpha:true,preserveDrawingBuffer:false});
+const soft=gl?null:canvas.getContext("2d");
+let softColors=null,softCache=null,softDirty=true;
 let program,vao,bufP,bufN,bufC,bufI,lineVao,lineP,lineN,lineC,locM,locLit,locAlpha,locPoint;
 function shader(type,s){const sh=gl.createShader(type);gl.shaderSource(sh,s);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));return sh}
 function webGLInit(){
- if(!gl)throw Error("WebGL 2 is required. Enable hardware acceleration or use the Python desktop version.");
+ if(!gl){if(!soft)throw Error("Canvas is unavailable in this browser.");webGLok=true;return;}
  program=gl.createProgram();
  gl.attachShader(program,shader(gl.VERTEX_SHADER,`#version 300 es
  layout(location=0) in vec3 p;layout(location=1) in vec3 n;layout(location=2) in vec3 c;
@@ -35,7 +37,7 @@ function webGLInit(){
  gl.enable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);webGLok=true;
 }
 function upload(buf,typed,target=gl.ARRAY_BUFFER,usage=gl.STATIC_DRAW){gl.bindBuffer(target,buf);gl.bufferData(target,typed,usage)}
-function uploadMesh(){if(!webGLok || !mesh)return;gl.bindVertexArray(vao);upload(bufP,new Float32Array(mesh.points));upload(bufN,new Float32Array(mesh.normals));upload(bufI,new Uint32Array(mesh.tri),gl.ELEMENT_ARRAY_BUFFER);gl.bindVertexArray(null);colorMesh()}
+function uploadMesh(){if(!webGLok || !mesh)return;if(!gl){colorMesh();return;}gl.bindVertexArray(vao);upload(bufP,new Float32Array(mesh.points));upload(bufN,new Float32Array(mesh.normals));upload(bufI,new Uint32Array(mesh.tri),gl.ELEMENT_ARRAY_BUFFER);gl.bindVertexArray(null);colorMesh()}
 function colorMesh(){
  if(!mesh||!flow||!webGLok)return;
  const pc=$("surface").value==="cp",colors=new Float32Array(mesh.points.length);let B=mesh.bounds;
@@ -51,7 +53,7 @@ function colorMesh(){
   }
   colors.set(c,k*3);
  }
- upload(bufC,colors);
+ if(gl)upload(bufC,colors);else{softColors=colors;softDirty=true;}
  $("legendTitle").textContent=pc?"Pressure coefficient":"Speed / U∞";$("legendBar").style.background=pc?"linear-gradient(90deg,#254fc2,#a8c6ec,#f6dfcc,#b51f30)":"linear-gradient(90deg,#3559a1,#2ca9b7,#c0f4e9,#e9b66b)";
  $("legendTicks").innerHTML=pc?"<span>−2</span><span>0</span><span>1</span>":"<span>0.3</span><span>1.0</span><span>1.65</span>";
 }
@@ -62,7 +64,7 @@ function camera(){
  return {eye,right,up,sx,sy,m:new Float32Array([right[0]/sx,up[0]/sy,-eye[0]/(scale*4),0,right[1]/sx,up[1]/sy,-eye[1]/(scale*4),0,right[2]/sx,up[2]/sy,-eye[2]/(scale*4),0,0,0,0,1])};
 }
 function project(p,c){return [(dot(p,c.right)/c.sx+1)*canvas.clientWidth/2,(1-dot(p,c.up)/c.sy)*canvas.clientHeight/2,dot(p,c.eye)]}
-function resize(){let w=Math.max(2,Math.round(canvas.clientWidth*Math.min(devicePixelRatio,2))),h=Math.max(2,Math.round(canvas.clientHeight*Math.min(devicePixelRatio,2)));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}if(gl)gl.viewport(0,0,w,h)}
+function resize(){let w=Math.max(2,Math.round(canvas.clientWidth*(gl?Math.min(devicePixelRatio,2):1))),h=Math.max(2,Math.round(canvas.clientHeight*(gl?Math.min(devicePixelRatio,2):1)));if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;softDirty=true}if(gl)gl.viewport(0,0,w,h)}
 function drawLines(p,c,alpha=1,mode=gl.LINES,point=1){
  if(!p.length)return;gl.bindVertexArray(lineVao);upload(lineP,new Float32Array(p),gl.ARRAY_BUFFER,gl.DYNAMIC_DRAW);upload(lineN,new Float32Array(p.length),gl.ARRAY_BUFFER,gl.DYNAMIC_DRAW);upload(lineC,new Float32Array(c),gl.ARRAY_BUFFER,gl.DYNAMIC_DRAW);
  gl.uniform1i(locLit,0);gl.uniform1f(locAlpha,alpha);gl.uniform1f(locPoint,point);gl.drawArrays(mode,0,p.length/3);gl.bindVertexArray(null)
@@ -76,10 +78,60 @@ function pathPosition(path,t){
 let fixedP=[],fixedC=[];
 function prepareLines(){fixedP=[];fixedC=[];if(!flow)return;for(const path of flow.paths){for(let j=1;j<path.t.length;j++)segment(fixedP,fixedC,path.p.slice((j-1)*3,j*3),path.p.slice(j*3,j*3+3),palette(path.s[j-1],speedColors),palette(path.s[j],speedColors))}}
 function arrow(p,c,start,vec,color){const end=vadd(start,vec),u=unit(vec),side=unit(cross(u,[0,0,1]));if(norm(side)<.1){side[0]=1;side[1]=0;side[2]=0}let k=norm(vec)*.20;segment(p,c,start,end,color);segment(p,c,end,vadd(vsub(end,vmul(u,k)),vmul(side,.48*k)),color);segment(p,c,end,vsub(vsub(end,vmul(u,k)),vmul(side,.48*k)),color)}
+// Canvas software fallback: the analytic mesh is shaded and depth-rasterized.
+// Cache the static geometry and streamline paths; redraw only moving particles per frame.
+function softRender(t,cam){
+ const w=canvas.width,h=canvas.height,rat=w/canvas.clientWidth,skey=[yaw,pitch,zoom,w,h,$("flowToggle").checked,shape,flow.alpha].join("/");
+ function projectPx(p){return [(dot(p,cam.right)/cam.sx+1)*w/2,(1-dot(p,cam.up)/cam.sy)*h/2,dot(p,cam.eye)]}
+ function rgb(c,a=1){return "rgba("+c.map(x=>Math.round(clamp(x,0,1)*255)).join(",")+","+a+")"}
+ function depthAt(z,x,y){let ia=Math.round(y)*w+Math.round(x);return x>=0&&x<w-1&&y>=0&&y<h-1?z[ia]:-Infinity}
+ function visible(z,q){return q[2]>=depthAt(z,q[0],q[1])-scale*.004}
+ function line(g,z,a,b,col,alpha,width=1){
+   const aa=projectPx(a),bb=projectPx(b),len=Math.hypot(bb[0]-aa[0],bb[1]-aa[1]),n=Math.max(1,Math.min(32,Math.ceil(len/(3*rat))));
+   g.strokeStyle=rgb(col,alpha);g.lineWidth=width*rat;g.beginPath();
+   let draw=false;
+   for(let i=0;i<=n;i++){let q=mix(aa,bb,i/n);if(visible(z,q)){if(draw)g.lineTo(q[0],q[1]);else g.moveTo(q[0],q[1]);draw=true}else draw=false}
+   g.stroke()
+ }
+ if(softDirty||!softCache||softCache.key!==skey){
+   const img=document.createElement("canvas");img.width=w;img.height=h;const g=img.getContext("2d"),z=new Float32Array(w*h);z.fill(-1e10);
+   let pts=[],faces=[],light=unit([-1.2,-.65,1.8]);
+   for(let i=0;i<mesh.points.length;i+=3)pts.push(projectPx(mesh.points.slice(i,i+3)));
+   for(let i=0;i<mesh.tri.length;i+=3){let ids=mesh.tri.slice(i,i+3),a=pts[ids[0]],b=pts[ids[1]],c=pts[ids[2]];if(!a||!b||!c)continue;faces.push({ids,a,b,c,d:(a[2]+b[2]+c[2])/3})}
+   faces.sort((a,b)=>a.d-b.d);
+   // Rasterize depth in parallel with painter-style shaded triangle drawing.
+   for(const f of faces){
+     const {a,b,c,ids}=f, normal=unit([0,1,2].map(k=>ids.reduce((n,i)=>n+mesh.normals[3*i+k],0)));
+     let shade=.47+.53*Math.max(0,dot(normal,light)),col=[0,1,2].map(k=>shade*ids.reduce((v,i)=>v+softColors[3*i+k],0)/3);
+     g.fillStyle=rgb(col);g.strokeStyle=g.fillStyle;g.lineWidth=.65*rat;g.beginPath();g.moveTo(a[0],a[1]);g.lineTo(b[0],b[1]);g.lineTo(c[0],c[1]);g.closePath();g.fill();g.stroke();
+     const det=(b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]);if(Math.abs(det)<1e-7)continue;
+     const x0=Math.max(0,Math.floor(Math.min(a[0],b[0],c[0]))),x1=Math.min(w-1,Math.ceil(Math.max(a[0],b[0],c[0]))),y0=Math.max(0,Math.floor(Math.min(a[1],b[1],c[1]))),y1=Math.min(h-1,Math.ceil(Math.max(a[1],b[1],c[1])));
+     for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
+       let u=((b[1]-c[1])*(x-c[0])+(c[0]-b[0])*(y-c[1]))/det,v=((c[1]-a[1])*(x-c[0])+(a[0]-c[0])*(y-c[1]))/det,q=1-u-v;if(u<0||v<0||q<0)continue;
+       let zz=u*a[2]+v*b[2]+q*c[2],i=y*w+x;if(zz>z[i])z[i]=zz
+     }
+   }
+   // Draw paths behind the body where there is no projected obstruction, then
+   // any visible in front; the depth buffer prevents showing paths through the skin.
+   if($("flowToggle").checked)for(let i=0;i<fixedP.length;i+=6)line(g,z,fixedP.slice(i,i+3),fixedP.slice(i+3,i+6),fixedC.slice(i,i+3),.43,.75);
+   softCache={img,z,key:skey};softDirty=false
+ }
+ const g=soft,z=softCache.z;g.clearRect(0,0,w,h);g.drawImage(softCache.img,0,0);
+ if($("flowToggle").checked){for(let j=0;j<flow.paths.length;j++){const p=flow.paths[j],T=p.t.at(-1);for(let k=0;k<3;k++){
+   let a=(elapsed+(k/3+(j*.61803398875)%1)*T)%T,b=Math.max(a-T*.035,0),q=pathPosition(p,a),p0=pathPosition(p,b);
+   line(g,z,p0,q,[.74,1,1],.92,1.8);let xy=projectPx(q);if(visible(z,xy)){g.fillStyle="#e1ffff";g.beginPath();g.arc(xy[0],xy[1],1.15*rat,0,Math.PI*2);g.fill()}
+ }}}
+ function softArrow(st,v,c){let p=[],cols=[];arrow(p,cols,st,v,c);for(let i=0;i<p.length;i+=6)line(g,z,p.slice(i,i+3),p.slice(i+3,i+6),c,1,1.6)}
+ if($("velToggle").checked)for(let j=0;j<mesh.panels;j+=Math.max(1,Math.floor(mesh.panels/75))){let i=j*3,n=mesh.panelNormals.slice(i,i+3),st=vadd(mesh.centers.slice(i,i+3),vmul(n,scale*.025));softArrow(st,vmul(flow.vel.slice(i,i+3),scale*.13),[.35,.90,.84])}
+ if(probe>=0){let p=mesh.centers.slice(probe*3,probe*3+3),n=mesh.panelNormals.slice(probe*3,probe*3+3),v=flow.vel.slice(probe*3,probe*3+3),q=vadd(p,vmul(n,scale*.03)),xy=projectPx(q);softArrow(q,vmul(v,scale*.15),[1,.72,.20]);if(visible(z,xy)){g.fillStyle="#ffca60";g.beginPath();g.arc(xy[0],xy[1],4*rat,0,Math.PI*2);g.fill()}}
+ if($("forceToggle").checked&&(shape==="aircraft"||shape==="wing")){let s=scale*.35,forces=[[[-s,0,0],[0,0,s],[.40,.95,.52],"Lift"],[[0,0,0],[s,0,0],[1,.54,.32],"Drag"],[[0,0,0],[0,0,-s],[1,.8,.36],"Weight"],[[0,0,-s*.2],[-s,0,0],[.38,.69,1],"Thrust"]],html="";
+   for(const [st,v,col,label] of forces){softArrow(st,v,col);let pr=project(vadd(st,v),cam);html+='<span class="force-tag" style="left:'+pr[0]+'px;top:'+pr[1]+'px;color:'+rgb(col)+'">'+label+'</span>'}$("forceLabels").innerHTML=html
+ }else if($("forceLabels").innerHTML)$("forceLabels").innerHTML="";
+}
 function render(t){
  requestAnimationFrame(render);if(!webGLok||!mesh||!flow||!$("tunnel").classList.contains("active")){last=t;return}
  const dt=Math.min(.10,Math.max(0,(t-last)/1000));last=t;if(running)elapsed+=dt*num("rate")*num("speed");
- resize();gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);const cam=camera();gl.useProgram(program);gl.uniformMatrix4fv(locM,false,cam.m);gl.uniform1i(locLit,1);gl.uniform1f(locAlpha,1);gl.uniform1f(locPoint,1);
+ resize();if(!gl){softRender(t,camera());return}gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);const cam=camera();gl.useProgram(program);gl.uniformMatrix4fv(locM,false,cam.m);gl.uniform1i(locLit,1);gl.uniform1f(locAlpha,1);gl.uniform1f(locPoint,1);
  gl.bindVertexArray(vao);gl.drawElements(gl.TRIANGLES,mesh.tri.length,gl.UNSIGNED_INT,0);gl.bindVertexArray(null);
  if($("flowToggle").checked){
   gl.depthMask(false);drawLines(fixedP,fixedC,.38);
