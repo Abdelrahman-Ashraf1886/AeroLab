@@ -1,23 +1,23 @@
 # AeroLab — Live Aerodynamics Laboratory
 
-## AeroLab V3 for desktop and browser
+## AeroLab V3.1 for desktop and browser
 
 [Launch V3 wind tunnel and airfoil tests](https://abdelrahman-ashraf1886.github.io/AeroLab/test-v3.html)
 
 - Live 3D triangular source-panel solver in a browser worker, with a regularized horseshoe-vortex field for lifting surfaces. The body rotates with angle of attack; freestream remains along world +X.
-- Editable numerical geometry, environment and load inputs; NACA and flap selectors in the wind tunnel. Wing area, span and mean chord are linked.
+- Editable numerical geometry, environment and load inputs; Clean NACA profile selectors in the wind tunnel. Wing area, span and mean chord are linked.
 - Dedicated 2D Hess–Smith airfoil tunnel, surface Cp graphs, circulation and clickable point velocity.
 - World XYZ axes, exact visible-triangle picking, local velocity components/direction, flux, divergence and curl sampled outside the mesh, and estimated stall alerts.
 - Elementary flows: blue dotted stream function and orange solid velocity potential.
 - Both editions use payload-only weight and fixed internal efficiency (0.82).
 
-The browser solver is steady, incompressible and educational. Stall envelopes and aerodynamic polars are estimates, not measured NASA data or separated-flow CFD. Flap types use a single-element deflection surrogate; slot gaps are not represented. NASA links are publication references. Numerical regression: `node tools/verify-v3.cjs`. Full integral-theorem quadrature is available in the Python desktop edition.
+The browser solver is steady, incompressible and educational. Stall envelopes and aerodynamic polars are estimates, not measured NASA data or separated-flow CFD. NASA links are publication references. Numerical regression: `node tools/verify-v3.cjs`. Full integral-theorem quadrature is available in the Python desktop edition.
 
 ## Python desktop V3
 
 Run the native Tk, VTK and Matplotlib application offline. The browser and desktop editions use independent implementations and mesh resolutions. Numerical results can differ.
 
-1. In **Live Wind Tunnel**, select Aircraft or Airfoil wing. Choose the NACA profile, flap type, hinge and deflection. Type an incidence and press Enter or **Solve / update aircraft**. The solver uses body coordinates internally and transforms the scene, slice, targets, output vectors and exports to a fixed world frame.
+1. In **Live Wind Tunnel**, select Aircraft or Airfoil wing. Choose the NACA profile. Type an incidence and press Enter or **Solve / update aircraft**. The solver uses body coordinates internally and transforms the scene, slice, targets, output vectors and exports to a fixed world frame.
 2. Toggle **Wingtip vortices** to solve with or without a regularized horseshoe vortex. Purple wake trajectories follow the combined field. The XYZ indicator follows the camera.
 3. Click the surface for a vector popup. It gives the clicked coordinates and velocity a small distance outward from the rendered skin. The integrated theorem report uses the closest solver panel. The meshes differ, so the two readings need not agree. Green’s identity and scalar potential use the uniform and source contributions. Gauss and Stokes include the vortex when enabled.
 4. Select **Test this profile in 2D** to copy the settings into **2D Airfoil**. Explore moving particles, streamlines, bound circulation, surface pressure and the upper/lower Cp curves. Click the airfoil or fluid. The pressure plot uses body coordinates while the velocity popup uses world coordinates.
@@ -83,8 +83,7 @@ or solid-cylinder regions.
 
 ## 3. Airfoil & aircraft
 
-NACA 0012, 2412, and 4412, with NASA-specific source links. Plain, split,
-slotted and Fowler flap configurations; hinge location and deflection.
+NACA 0012, 2412, and 4412, with NASA-specific source links. Clean airfoil configurations.
 The 2D Hess–Smith panel solver enforces the Kutta condition and calculates
 section pressure/velocity. Lift, drag and L/D graphs cover -20° to +30°.
 Aircraft mode uses wingspan, area, length, payload and thrust. The mean chord is calculated consistently as S/b.
@@ -116,7 +115,7 @@ py AeroLab.py --demo ./examples
 
 The numerical self-test verifies the triangle-panel integral against an exact
 rectangular panel, mesh closure and source conservation, theorems, 2D
-potential gradients, Kutta condition, all airfoil/flap options, aircraft
+potential gradients, Kutta condition, all airfoil options, aircraft
 parameters, and exterior streamline trajectories and advection.
 
 See the example screenshots and test logs. Real-world frame rates depend
@@ -130,8 +129,6 @@ does not require internet except to open the NASA source links.
 - NACA 0012: https://ntrs.nasa.gov/api/citations/19930084501/downloads/19930084501.pdf?attachment=true#page=3
 - NACA 2412: https://ntrs.nasa.gov/archive/nasa/casi.ntrs.nasa.gov/19840020667.pdf
 - NACA 4412: https://ntrs.nasa.gov/citations/19790012839
-- Flap types: https://www.nasa.gov/wp-content/uploads/2023/06/parts-of-an-airplane-9-12.pdf#page=14
-- Multi-element flap study: https://ntrs.nasa.gov/citations/19880035234
 - NASA lift/drag theory: https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/Lift-to-Drag-Ratio/
 
 ## Browser preview (GitHub Pages)

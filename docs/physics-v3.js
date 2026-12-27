@@ -6,30 +6,27 @@ const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)), dot=(a,b)=>a.reduce((s,x,i)=>s+x
  add=(a,b)=>a.map((x,i)=>x+b[i]),sub=(a,b)=>a.map((x,i)=>x-b[i]),mul=(a,k)=>a.map(x=>x*k),norm=a=>Math.hypot(...a),unit=a=>mul(a,1/Math.max(norm(a),EPS)),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 function pitch(p,a){const c=Math.cos(a*D),s=Math.sin(a*D);return [c*p[0]+s*p[2],p[1],-s*p[0]+c*p[2]]}
 function camber(code,x){const m=+code[0]/100,p=+code[1]/10;x=clamp(x,0,1);return !m||!p?0:x<p?m/p**2*(2*p*x-x*x):m/(1-p)**2*((1-2*p)+2*p*x-x*x)}
-function flapPoint(x,z,code,flap,delta,hinge=.75){
- if(flap==="None"||!delta)return [x,z];const w=clamp((x-hinge+.035)/.07,0,1),a=-delta*D*w,dx=x-hinge,y=z-camber(code,hinge);return [hinge+dx*Math.cos(a)-y*Math.sin(a),camber(code,hinge)+dx*Math.sin(a)+y*Math.cos(a)]
-}
-function foil(code,flap,delta,hinge=.75,n=55){
+function foil(code,n=55){
  const m=+code[0]/100,p=+code[1]/10,t=+code.slice(2)/100,up=[],lo=[];
  for(let i=0;i<n;i++){let x=(1-Math.cos(PI*i/(n-1)))/2,y=camber(code,x),dy=!m||!p?0:x<p?2*m/p**2*(p-x):2*m/(1-p)**2*(p-x),th=Math.atan(dy);
  const h=5*t*(.2969*Math.sqrt(x)-.126*x-.3516*x*x+.2843*x**3-.1036*x**4);
- up.push(flapPoint(x-h*Math.sin(th),y+h*Math.cos(th),code,flap,delta,hinge));lo.push(flapPoint(x+h*Math.sin(th),y-h*Math.cos(th),code,flap,delta,hinge))}
+ up.push([x-h*Math.sin(th),y+h*Math.cos(th)]);lo.push([x+h*Math.sin(th),y-h*Math.cos(th)])}
  const poly=[...up.slice().reverse(),...lo.slice(1)];poly[poly.length-1]=poly[0].slice();return {up,lo,poly}
 }
 const zeroCache={};
 function alphaZero(code){if(code in zeroCache)return zeroCache[code];let m=+code[0]/100,p=+code[1]/10;if(!m||!p)return zeroCache[code]=0;let s=0;for(let i=0;i<=1000;i++){let th=i*PI/1000,x=(1-Math.cos(th))/2,d=x<p?2*m/p**2*(p-x):2*m/(1-p)**2*(p-x);s+=d*(1-Math.cos(th))*(i===0||i===1000?.5:1)}return zeroCache[code]=s/1000}
-function coefficients(alpha,code,flap,delta,Re,ar=null,hinge=.75){
- const e=.82,d=(flap==="None"?0:delta)*D,h=Math.acos(clamp(1-2*hinge,-1,1)),f=({None:0,Plain:1,Split:.8,Slotted:1.12,Fowler:1.27}[flap]??0),eta=(1-(h-Math.sin(h))/PI)*.72*f,a0=alphaZero(code)-eta*d,slope=ar?2*PI/(1+2/(e*ar)):2*PI;
- const linear=slope*(alpha*D-a0);let cmax=1.30+.065*+code[0]+1.5*f*Math.sin(Math.abs(d)),cmin=-(1.15+.025*+code[0]);
+function coefficients(alpha,code,Re,ar=null){
+ const e=.82,a0=alphaZero(code),slope=ar?2*PI/(1+2/(e*ar)):2*PI;
+ const linear=slope*(alpha*D-a0);let cmax=1.30+.065*+code[0],cmin=-(1.15+.025*+code[0]);
  if(ar){const z=1-.30/(Math.max(ar,1)+1);cmax*=z;cmin*=z}
  const p=Math.max(linear-cmax,0),n=Math.max(cmin-linear,0),cl=linear>cmax?cmax*Math.exp(-.35*p*p):linear<cmin?cmin*Math.exp(-.35*n*n):linear;
- const cd=.0085+.0025*(+code.slice(2)/12-.8)**2+.003*(2e6/Math.max(Re,5e4))**.25+(ar?.014:0)+({None:0,Plain:.065,Split:.13,Slotted:.052,Fowler:.065}[flap]??0)*Math.sin(Math.abs(d))**1.5+.018*cl*cl+.38*(1-Math.exp(-.7*(p+n)))+(ar?cl*cl/(PI*e*ar):0);
+ const cd=.0085+.0025*(+code.slice(2)/12-.8)**2+.003*(2e6/Math.max(Re,5e4))**.25+(ar?.014:0)+.018*cl*cl+.38*(1-Math.exp(-.7*(p+n)))+(ar?cl*cl/(PI*e*ar):0);
  return {cl,cd,ld:cl/cd,linear,stall:linear>=cmax||linear<=cmin,stallHigh:(a0+cmax/slope)/D,stallLow:(a0+cmin/slope)/D}
 }
 // Pivoted Gaussian elimination of a dense collocation matrix.
 function solve(A,b,n){
  const a=new Float64Array(A),r=new Float64Array(b);
- for(let k=0;k<n;k++){let ix=k,mag=Math.abs(a[k*n+k]);for(let i=k+1;i<n;i++){let q=Math.abs(a[i*n+k]);if(q>mag){mag=q;ix=i}}if(mag<1e-11)throw Error("Singular panel matrix; change geometry or flap deflection.");
+ for(let k=0;k<n;k++){let ix=k,mag=Math.abs(a[k*n+k]);for(let i=k+1;i<n;i++){let q=Math.abs(a[i*n+k]);if(q>mag){mag=q;ix=i}}if(mag<1e-11)throw Error("Singular panel matrix; change geometry or incidence.");
  if(ix!==k){for(let j=k;j<n;j++){let t=a[k*n+j];a[k*n+j]=a[ix*n+j];a[ix*n+j]=t}let t=r[k];r[k]=r[ix];r[ix]=t}
  for(let i=k+1;i<n;i++){let f=a[i*n+k]/a[k*n+k];if(Math.abs(f)<1e-16)continue;for(let j=k+1;j<n;j++)a[i*n+j]-=f*a[k*n+j];r[i]-=f*r[k]}
  }
@@ -40,7 +37,7 @@ function wingPoint(p,cfg,wingOnly){
  const [x,y,z]=p,eta=clamp(Math.abs(y)/5,0,1),c0=2*(1-.4*eta),x0=wingOnly?-1.06:-1.96,z0=wingOnly?0:-.208;
  const xn=(x-x0-.115*Math.abs(y))/c0,zn=(z-z0-.07*Math.abs(y))/c0,yn=y*cfg.span/10,c=1.25*cfg.chord*(1-.4*eta),
  le=wingOnly?-.53*1.25*cfg.chord:-.12*cfg.size-.625*cfg.chord,base=wingOnly?0:-.026*cfg.size;
- const [u,w]=flapPoint(xn,zn+camber(cfg.code,xn)-camber("2412",xn),cfg.code,cfg.flap,cfg.delta,cfg.hinge);
+ const [u,w]=[xn,zn+camber(cfg.code,xn)-camber("2412",xn)];
  return [le+.115*Math.abs(yn)+c*u,yn,base+.07*Math.abs(yn)+c*w]
 }
 function components(p,cfg){
@@ -106,7 +103,7 @@ function segmentHits(p,q,panels){
 }
 function solve3D(mesh,cfg,progress=()=>{}){
  let P=mesh.solverP,T=mesh.solverTri,panels=[];for(let i=0;i<T.length;i+=3){let a=T.slice(i,i+3).map(k=>P.slice(k*3,k*3+3));let p=makePanel(...a);if(p.area>1e-11)panels.push(p)}
- const N=panels.length,E=Math.max(...mesh.bounds),ar=cfg.span/cfg.chord,co=coefficients(cfg.alpha,cfg.code,cfg.flap,cfg.delta,cfg.rho*cfg.U*cfg.chord/1.81e-5,ar,cfg.hinge),vortex=vortexModel(cfg,co,E),gamma=vortex.gamma;
+ const N=panels.length,E=Math.max(...mesh.bounds),ar=cfg.span/cfg.chord,co=coefficients(cfg.alpha,cfg.code,cfg.rho*cfg.U*cfg.chord/1.81e-5,ar),vortex=vortexModel(cfg,co,E),gamma=vortex.gamma;
  const wind=p=>{let v=[1,0,0];for(const [a,b] of vortex.segments)v=add(v,vortexSegment(p,a,b,gamma,vortex.core));return v};
  const analytic=cfg.shape==="sphere";
  let sigma,bc=0,sourceNet=0;const tmp=[0,0,0];
@@ -148,7 +145,7 @@ function solve3D(mesh,cfg,progress=()=>{}){
 }
 // Hess–Smith 2D panel solver, constant sources and global vortex sheet.
 function solve2D(cfg){
- const f=foil(cfg.code,cfg.flap,cfg.delta,cfg.hinge,50),poly=f.poly.map(([x,z])=>{const p=pitch([(x-.25)*cfg.chord,0,z*cfg.chord],cfg.alpha);return [p[0],p[2]]}),N=poly.length-1,
+ const f=foil(cfg.code,50),poly=f.poly.map(([x,z])=>{const p=pitch([(x-.25)*cfg.chord,0,z*cfg.chord],cfg.alpha);return [p[0],p[2]]}),N=poly.length-1,
  panels=poly.slice(0,-1).map((a,i)=>{const b=poly[i+1],d=sub(b,a),len=norm(d),t=unit(d),n=[t[1],-t[0]];return {a,b,len,t,n,c:mul(add(a,b),.5)}}),
  src=(p,k,own=false)=>{const t=panels[k],r=sub(p,t.a),x=dot(r,t.t),y=dot(r,t.n),xx=x-t.len,u=own?0:.25/PI*Math.log(Math.max(x*x+y*y,EPS)/Math.max(xx*xx+y*y,EPS));let ang=Math.atan2(y,xx)-Math.atan2(y,x);ang=((ang+3*PI)%(2*PI))-PI;const v=own?.5:ang/(2*PI);return add(mul(t.t,u),mul(t.n,v))},
  n=N+1,A=new Float64Array(n*n),rhs=new Float64Array(n),T=[];

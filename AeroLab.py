@@ -32,11 +32,8 @@ NASA_DATA = {
     "2412": "https://ntrs.nasa.gov/archive/nasa/casi.ntrs.nasa.gov/19840020667.pdf",
     "4412": "https://ntrs.nasa.gov/citations/19790012839",
 }
-NASA_FLAPS = "https://www.nasa.gov/wp-content/uploads/2023/06/parts-of-an-airplane-9-12.pdf#page=14"
 NASA_LD = "https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/Lift-to-Drag-Ratio/"
-NASA_FLAP_EXPERIMENT = "https://ntrs.nasa.gov/citations/19880035234"
 AIRFOILS = list(NASA_DATA)
-FLAPS = ["None", "Plain", "Split", "Slotted", "Fowler"]
 SHAPES = ["Sphere", "Cube", "Cylinder", "Ellipsoid", "Airfoil wing", "Aircraft"]
 EPS = 1e-12
 BG = "#f5f8fa"
@@ -72,26 +69,16 @@ def camber(code, x):
     if not m or not p: return np.zeros_like(x)
     return np.where(x<p,m/p**2*(2*p*x-x*x),m/(1-p)**2*((1-2*p)+2*p*x-x*x))
 
-def flap_surrogate(code, flap, delta, hinge, n=55):
-    """Single-element aerodynamic geometry, smoothed around the hinge.
-    Multi-element flaps use this explicitly labelled surrogate in flow view."""
+def clean_profile(code, n=55):
+    """Closed CCW contour, TE->upper->LE->lower->TE."""
     upper, lower=naca(code,n)
-    if flap!="None" and abs(delta)>0:
-        pivot=np.array([hinge,float(camber(code,hinge))])
-        for pts in (upper,lower):
-            # Blend the rotation around the hinge to avoid mesh self-intersections.
-            w=np.clip((pts[:,0]-hinge+.035)/.07,0,1)
-            theta=-np.deg2rad(delta)*w
-            x,y=(pts-pivot).T
-            pts[:]=np.c_[x*np.cos(theta)-y*np.sin(theta),x*np.sin(theta)+y*np.cos(theta)]+pivot
-    # Closed CCW contour, TE->upper->LE->lower->TE.
     return np.vstack([upper[::-1],lower[1:]])
 
 class AirfoilPanel:
     """2D Hess-Smith constant-source / global vortex sheet; Kutta at TE.
     All geometry nondimensional; velocities normalized by U until evaluation."""
-    def __init__(self, code="2412", flap="None", delta=0, hinge=.75, n=55):
-        self.poly=flap_surrogate(code, flap, delta, hinge,n)
+    def __init__(self, code="2412", n=55):
+        self.poly=clean_profile(code,n)
         self.poly[-1]=self.poly[0]
         self.a=self.poly[:-1]; self.b=self.poly[1:]
         d=self.b-self.a
@@ -238,7 +225,7 @@ class AircraftGeometry:
             self.bounds=np.array([max(abs(self.xle),abs(self.xle+self.sweep*self.b/2+self.tip),abs(self.xle+self.root)),self.b/2,self.dihedral*self.b/2+.12*self.root])
         else:
             self.bounds=np.array([max(self.L/2,abs(self.xle),abs(self.xle+self.root),abs(self.xle+self.sweep*self.b/2+self.tip)),self.b/2,max(.24*self.L,self.dihedral*self.b/2+.12*self.root)])
-        profile=flap_surrogate(body.code,body.flap,body.delta,body.hinge,220)
+        profile=clean_profile(body.code,220)
         upper,lower=profile[219::-1],profile[219:]
         self.wing_profile=(np.maximum.accumulate(upper[:,0]),upper[:,1],np.maximum.accumulate(lower[:,0]),lower[:,1])
         self.bounds[2]=max(self.bounds[2],self.root*np.max(abs(profile[:,1]))+self.dihedral*self.b/2)
@@ -304,7 +291,7 @@ class AircraftGeometry:
             if vertical:pos=line
             else:pos=np.abs(line)
             c=root*(1-(1-taper)*pos/semispan)
-            prof=flap_surrogate(code,self.body.flap,self.body.delta,self.body.hinge,n)[:-1] if stations==57 else section(code,n)
+            prof=clean_profile(code,n)[:-1] if stations==57 else section(code,n)
             x=le+sweep*pos[:,None]+c[:,None]*prof[None,:,0]
             q=base+dihedral*pos[:,None]+c[:,None]*prof[None,:,1]
             span=np.broadcast_to(line[:,None],x.shape)
@@ -423,9 +410,6 @@ class Body:
     span: float=4.
     chord: float=1.
     resolution: int=14
-    flap: str="None"
-    delta: float=0.
-    hinge: float=.75
     vortex: bool=False
 
     def __post_init__(self):
@@ -532,7 +516,7 @@ class TunnelFlow:
         self.stall=False
         if body.smooth:
             g=body.geometry
-            self.cl,self.cd,_,_,self.stall=coefficients(alpha,body.code,body.flap,body.delta,body.hinge,rho*U*body.chord/1.81e-5,body.span/body.chord,with_stall=True)
+            self.cl,self.cd,_,_,self.stall=coefficients(alpha,body.code,rho*U*body.chord/1.81e-5,body.span/body.chord,with_stall=True)
             if body.vortex:
                 self.gamma=.5*U*body.chord*float(self.cl)
                 self.core=max(.035*body.chord,.008*body.span)
@@ -713,20 +697,16 @@ def alpha_zero(code):
     dz=np.where(x<p,2*m/p**2*(p-x),2*m/(1-p)**2*(p-x))
     return float(trapezoid(dz*(1-np.cos(th)),th)/np.pi)
 
-def coefficients(alpha,code,flap="None",deflection=0.,hinge=.75,reynolds=2e6,aspect=None,e=.82,with_stall=False):
+def coefficients(alpha,code,reynolds=2e6,aspect=None,e=.82,with_stall=False):
     """Pedagogical engineering estimates, NOT digitized NASA curves.
     Thin-airfoil theory, finite-wing lifting-line slope, assumed profile polar,
-    heuristic stall envelope + flap effects. Angles deg."""
-    a=np.asarray(alpha,float); d=np.deg2rad(deflection if flap!="None" else 0)
-    theta_h=np.arccos(np.clip(1-2*hinge,-1,1))
-    eta=1-(theta_h-np.sin(theta_h))/np.pi
-    factors={"None":0.,"Plain":1.,"Split":.80,"Slotted":1.12,"Fowler":1.27}
-    eta*=.72*factors[flap]  # assumed real-flap effectiveness relative to ideal thin-airfoil flap
-    a0=alpha_zero(code)-eta*d
+    heuristic stall envelope. Angles deg."""
+    a=np.asarray(alpha,float)
+    a0=alpha_zero(code)
     slope=2*np.pi if aspect is None else 2*np.pi/(1+2/(e*aspect))
     cl_linear=slope*(np.deg2rad(a)-a0)
     # Explicit model parameters; no claim of measured stall angle.
-    camber_pct=int(code[0]); clmax=(1.30+.065*camber_pct)+1.5*factors[flap]*np.sin(abs(d))
+    camber_pct=int(code[0]); clmax=(1.30+.065*camber_pct)
     clmin=-(1.15+.025*camber_pct)
     if aspect is not None:
         factor=1-0.30/(max(aspect,1)+1); clmax*=factor; clmin*=factor
@@ -735,17 +715,16 @@ def coefficients(alpha,code,flap="None",deflection=0.,hinge=.75,reynolds=2e6,asp
     # Simple friction proxy (not calibrated). Clamp applicability outside normal Re.
     cd0=.0085+(.0025*(int(code[2:])/12-.8)**2)+.003*(2e6/max(reynolds,5e4))**.25
     if aspect is not None: cd0+=.014 # illustrative airframe parasitic drag
-    flapdrag={"None":0.,"Plain":.065,"Split":.13,"Slotted":.052,"Fowler":.065}[flap]*np.sin(abs(d))**1.5
-    cd=cd0+flapdrag+.018*cl**2+.38*(1-np.exp(-.7*(pos+neg)))
+    cd=cd0+.018*cl**2+.38*(1-np.exp(-.7*(pos+neg)))
     if aspect is not None: cd=cd+cl**2/(np.pi*e*aspect)
     values=(cl,cd,cl/np.maximum(cd,EPS),cl_linear)
     return values+((cl_linear>=clmax)|(cl_linear<=clmin),) if with_stall else values
 
-def aero_parameters(U,rho,chord,span,area,mass,payload,thrust,code,flap,delta,hinge,alpha,aircraft,e=.82):
+def aero_parameters(U,rho,chord,span,area,mass,payload,thrust,code,alpha,aircraft,e=.82):
     # S and span are authoritative; chord is mean geometric c=S/b in aircraft mode.
     c=area/span if aircraft else chord
     re=rho*U*c/1.81e-5; q=.5*rho*U**2; AR=span**2/area if aircraft else None
-    cl,cd,ld,lin=[float(v) for v in coefficients(alpha,code,flap,delta,hinge,re,AR,e)]
+    cl,cd,ld,lin=[float(v) for v in coefficients(alpha,code,re,AR,e)]
     L=q*area*cl; D=q*area*cd
     return dict(chord=c,re=re,q=q,ar=AR,cl=cl,cd=cd,ld=ld,linear=lin,lift=L,drag=D,weight=(mass+payload)*9.80665,
                 thrust=thrust,netx=D-thrust,netz=L-(mass+payload)*9.80665,
@@ -1325,28 +1304,12 @@ def plot_tunnel(fig,flow,index,report,show_forces=False,show_vectors=True,mass=1
 def rotate2(points,angle):
     a=np.deg2rad(angle); return np.asarray(points)@np.array([[np.cos(a),np.sin(a)],[-np.sin(a),np.cos(a)]])
 
-def draw_flap_schematic(ax,code,flap,delta,hinge):
+def draw_airfoil_schematic(ax,code):
     upper,lower=naca(code,100)
     ax.fill(*np.vstack([upper,lower[::-1]]).T,color="#c7dbe3",edgecolor=BLUE,lw=1)
-    pivot=np.array([hinge,float(camber(code,hinge))])
-    if flap!="None":
-        d=-abs(delta); c=1-hinge
-        if flap=="Plain":
-            ax.clear(); poly=flap_surrogate(code,flap,delta,hinge)
-            ax.fill(*poly.T,color="#c7dbe3",edgecolor=BLUE,lw=1)
-        elif flap=="Split":
-            pts=np.array([pivot+np.array([0.,-.025]),pivot+rotate2([[c,0]],d)[0]+np.array([0.,-.025])])
-            ax.plot(*pts.T,color=ORANGE,lw=5,solid_capstyle="round")
-        else:
-            shift=.032 if flap=="Slotted" else .12
-            start=pivot+np.array([shift,-.055])
-            u,l=naca("0012",35)
-            poly=np.vstack([u,l[::-1]])*c
-            ax.fill(*(rotate2(poly,d)+start).T,color="#e5ad91",edgecolor=ORANGE,lw=1)
-        ax.scatter(*pivot,s=20,c=ORANGE,zorder=6)
     ax.axhline(0,color=MUTED,lw=.6,ls="--")
     ax.set(xlim=(-.04,1.18),ylim=(-.35,.20),aspect="equal",xlabel="x/c")
-    style_axis(ax,flap+" flap · schematic" if flap!="None" else "Clean airfoil · section")
+    style_axis(ax,"Clean airfoil · section")
 
 def draw_aircraft(ax,span,area,length,params,show_forces=False):
     # Planform, dimensional, x downstream; span y.
@@ -1364,7 +1327,7 @@ def draw_aircraft(ax,span,area,length,params,show_forces=False):
     ax.set(xlim=(-max(length*.64,abs(x0)+chord*.4),max(length*.64,abs(x0+chord)+chord*.2)),ylim=(-.68*span,.65*span),aspect="equal",xlabel="x (m)",ylabel="y (m)")
     style_axis(ax,f"Aircraft planform · S = {area:g} m²")
 
-def plot_aero(fig,panel,params,U,alpha,code,flap,delta,hinge,aircraft,span,area,length,e,show_forces,reference=None):
+def plot_aero(fig,panel,params,U,alpha,code,aircraft,span,area,length,e,show_forces,reference=None):
     fig.clear(); gs=fig.add_gridspec(2,3,height_ratios=[1.22,1])
     ax=fig.add_subplot(gs[0,:2]); side=fig.add_subplot(gs[0,2])
     x=np.linspace(-.55,1.6,126); y=np.linspace(-.64,.64,90); X,Y=np.meshgrid(x,y)
@@ -1388,13 +1351,13 @@ def plot_aero(fig,panel,params,U,alpha,code,flap,delta,hinge,aircraft,span,area,
             ax.text(*(tip+.035*unit(tip-origin)),f"{label} {val:.0f} N"+("" if aircraft else "/m"),fontsize=8,color="white",
                 ha="center",va="center",bbox={"fc":color,"ec":"none","pad":2,"alpha":.95},zorder=11)
     ax.set(xlim=(-.55,1.6),ylim=(-.64,.64),aspect="equal",xlabel="x/c",ylabel="z/c")
-    label="2D panel flow · clean" if flap=="None" else "2D panel flow · deflected single-element" + (" surrogate" if flap!="Plain" else "")
+    label="2D panel flow · clean"
     style_axis(ax,label)
     fig.colorbar(im,ax=ax,shrink=.7,label="|V| / U∞")
     if aircraft: draw_aircraft(side,span,area,length,params)
-    else: draw_flap_schematic(side,code,flap,delta,hinge)
+    else: draw_airfoil_schematic(side,code)
     ang=np.linspace(min(-20,alpha),max(30,alpha),301)
-    cl,cd,ld,lin=coefficients(ang,code,flap,delta,hinge,params["re"],params["ar"],e)
+    cl,cd,ld,lin=coefficients(ang,code,params["re"],params["ar"],e)
     for ax1,yval,current,ttl,ylabel,color in zip([fig.add_subplot(gs[1,k]) for k in range(3)],[cl,cd,ld],
              [params["cl"],params["cd"],params["ld"]],
              ["Lift coefficient","Drag coefficient","Lift-to-drag ratio"],["CL","CD","L/D"],[BLUE,ORANGE,TEAL]):
@@ -1455,21 +1418,19 @@ def elementary_text(model,point,rho):
       "X=x−x₀, Y=y−y₀, r²=X²+Y²; θp=atan2(Y,X), θ=flow/doublet orientation. Q and Γ in m²/s; κ in m³/s. "
       "Potential and stream function may be multivalued across a branch cut. Derivatives shown away from singularities. White streamlines / dark dashed ψ contours, solid φ contours.")
 
-def aero_text(panel,p,a,code,flap,delta,aircraft):
+def aero_text(panel,p,a,code,aircraft):
     warning=[]
     if p["mach"]>.3: warning.append("M > 0.3: incompressible formulation unreliable.")
     if p["re"]<1e5: warning.append("Low-Re separation/transition not represented.")
     if abs(p["cl"]-p["linear"])>.01: warning.append("Beyond assumed stall envelope: displayed curves are heuristic, not CFD.")
-    if abs(delta)>20 and flap!="None": warning.append("Large flap deflection: separated-flow effects not resolved.")
-    if flap in ("Split","Slotted","Fowler"): warning.append("Flow mesh uses a single-element deflection surrogate; actual flap gap/extension not solved.")
     if not warning: warning.append("Attached-flow learning model; compare to measured data before design.")
     units="N" if aircraft else "N/m span"
-    return (f"NACA {code}     α = {a:.2f}°     {flap} flap     δ = {delta if flap!='None' else 0:.1f}°\n"
+    return (f"NACA {code}     α = {a:.2f}°\n"
         f"CL = {p['cl']:+.4f}     CD = {p['cd']:.4f}     L/D = {p['ld']:+.3f}     q = {p['q']:.2f} Pa\n"
         f"Lift = {p['lift']:+.3f} {units}     Drag = {p['drag']:.3f} {units}     Re = {p['re']:.3e}     Mach ≈ {p['mach']:.3f}\n"
         +(f"AR = {p['ar']:.3f}     Mean chord = {p['chord']:.3f} m     W/S = {p['wingload']:.3f} N/m²\nWeight = {p['weight']:.3f} N     Thrust = {p['thrust']:.3f} N     L−W = {p['netz']:+.3f} N     T−D = {-p['netx']:+.3f} N (steady level reference)\n" if aircraft else "")
         +f"Potential panel pressure integration: sectional Cl = {panel.cl:+.4f}, ideal Cd ≈ {panel.cd_ideal:+.4f}, no-penetration residual = {panel.bc:.2e} U∞.\n"
-        "Performance graphs: thin-airfoil slope + camber + flap effectiveness, finite-wing correction where applicable, assumed drag polar and smooth stall envelope; coefficients are computed estimates, NOT NASA experimental values.\n"+"  •  ".join(warning))
+        "Performance graphs: thin-airfoil slope + camber, finite-wing correction where applicable, assumed drag polar and smooth stall envelope; coefficients are computed estimates, NOT NASA experimental values.\n"+"  •  ".join(warning))
 
 
 def run_gui():
@@ -1723,7 +1684,7 @@ def run_gui():
             self.section(side,"BODY & FLOW")
             self.tv,self.tw=self.add_fields(side,[
                 ("Shape","Shape","Aircraft",SHAPES),("Airfoil","Wing airfoil","2412",AIRFOILS),
-                ("Flap","Flap type","None",FLAPS),("Deflection","Flap angle (°)",15,None),("Hinge","Hinge x/c",.75,None),
+
                 ("Size","Length / size (m)",8,None),("Span","Wing span (m)",10,None),("Chord","Mean chord (m)",1.6,None),
                 ("Speed","Freestream (m/s)",40,None),("Density","Density (kg/m³)",1.225,None),("AoA","Angle of attack (°)",5,None),
                 ("Resolution","Solver resolution",11,None)])
@@ -1755,7 +1716,7 @@ def run_gui():
                 try:self.tv["Chord"].set(str(float(self.tv["ForceArea"].get())/float(self.tv["Span"].get())))
                 except (ValueError,ZeroDivisionError):pass
             force_widgets["ForceArea"].bind("<KeyRelease>",area_edit)
-            self.hint(side,"Wing solves set CL/CD from the estimated polar and area from span × chord. Weight is payload only. Flaps use a deflected single-element surrogate.")
+            self.hint(side,"Wing solves set CL/CD from the estimated polar and area from span × chord. Weight is payload only.")
             self.btn(side,"Apply display / force inputs",self.redraw_tunnel)
             self.btn(side,"Export probe data (CSV)",self.export_probe)
             self.btn(side,"NASA geometry reference",lambda:webbrowser.open(NASA_GEOMETRY))
@@ -1767,7 +1728,7 @@ def run_gui():
             if shape=="Aircraft" and (size/chord>25 or span/size>10 or chord/size>1.0): raise ValueError("Aircraft geometry aspect is outside the supported teaching mesh.")
             resolution=int(v["Resolution"].get())
             if not 9<=resolution<=17:raise ValueError("Enter a mesh resolution from 9 to 17.")
-            return Body(shape,size,v["Airfoil"].get(),span,chord,resolution,v["Flap"].get(),self.num(v,"Deflection",-45,60),self.num(v,"Hinge",.55,.9),self.vortices.get()),self.num(v,"Speed",.1,340),self.num(v,"AoA",-89,89),self.num(v,"Density",.01,5)
+            return Body(shape,size,v["Airfoil"].get(),span,chord,resolution,self.vortices.get()),self.num(v,"Speed",.1,340),self.num(v,"AoA",-89,89),self.num(v,"Density",.01,5)
 
         def update_tunnel(self):
             if self.t_busy:return
@@ -1915,17 +1876,13 @@ def run_gui():
 
         def build_aero(self):
             tab,side,self.af,self.ac,self.ar,self.at=self.new_tab("  Airfoil & Aircraft  ")
-            self.section(side,"AIRFOIL & FLAPS")
+            self.section(side,"AIRFOIL")
             self.av,self.aw=self.add_fields(side,[("Mode","Object","Airfoil section",["Airfoil section","Aircraft"]),
-                ("Code","NACA profile","2412",AIRFOILS),("Alpha","Angle of attack (°)",5,None),("Flap","Flap type","None",FLAPS),
-                ("Deflection","Flap deflection (°)",15,None),("Hinge","Hinge x/c",.75,None)])
+                ("Code","NACA profile","2412",AIRFOILS),("Alpha","Angle of attack (°)",5,None)])
             self.aw["Mode"].bind("<<ComboboxSelected>>",lambda e:self.mode_change())
             self.aw["Code"].bind("<<ComboboxSelected>>",lambda e:self.update_aero())
-            self.aw["Flap"].bind("<<ComboboxSelected>>",lambda e:self.update_aero())
             self.btn(side,"Open NACA data / NASA report",lambda:webbrowser.open(NASA_DATA[self.av["Code"].get()]))
             self.btn(side,"NASA airfoil geometry",lambda:webbrowser.open(NASA_GEOMETRY))
-            self.btn(side,"NASA flap types",lambda:webbrowser.open(NASA_FLAPS))
-            self.btn(side,"NASA multi-element flap study",lambda:webbrowser.open(NASA_FLAP_EXPERIMENT))
             self.section(side,"FLIGHT CONDITIONS")
             vals,w=self.add_fields(side,[("Speed","Airspeed (m/s)",40,None),("Density","Density (kg/m³)",1.225,None),
                 ("Chord","Section chord (m)",1,None)])
@@ -1964,9 +1921,9 @@ def run_gui():
         def update_aero(self):
             try:
                 self.busy("Solving section flow and computing aerodynamic polars…")
-                v=self.av; aircraft=v["Mode"].get()=="Aircraft"; code=v["Code"].get(); flap=v["Flap"].get()
-                a=self.num(v,"Alpha",-89,89); d=self.num(v,"Deflection",-45,60) if flap!="None" else 0.
-                h=self.num(v,"Hinge",.55,.90); U=self.num(v,"Speed",.1,340); rho=self.num(v,"Density",.01,5)
+                v=self.av; aircraft=v["Mode"].get()=="Aircraft"; code=v["Code"].get()
+                a=self.num(v,"Alpha",-89,89)
+                U=self.num(v,"Speed",.1,340); rho=self.num(v,"Density",.01,5)
                 span=self.num(v,"Span",.1,1000) if aircraft else 1.
                 area=self.num(v,"Area",.01,1e6) if aircraft else self.num(v,"Chord",.02,100)
                 chord=area/span if aircraft else area; length=self.num(v,"Length",.1,1000) if aircraft else 1.
@@ -1977,18 +1934,18 @@ def run_gui():
                     v["Chord"].set(f"{chord:.6g}")
                     if not .5<=span**2/area<=50: raise ValueError("Aspect ratio outside educational model range 0.5–50.")
                 # Avoid recomputing geometry if only AoA or speed changes.
-                sig=(code,flap,d,h)
+                sig=(code,)
                 if self.panel is None or getattr(self,"panel_sig",None)!=sig:
-                    self.panel=AirfoilPanel(code,flap,d,h); self.panel_sig=sig
+                    self.panel=AirfoilPanel(code); self.panel_sig=sig
                 self.panel.set_angle(a)
-                p=aero_parameters(U,rho,chord,span,area,mass,payload,thrust,code,flap,d,h,a,aircraft,e)
-                self.aero_state=(p,U,a,code,flap,d,h,aircraft,span,area,length,e)
-                ref=self.reference if self.reference_key==(code,flap,d,h,aircraft) else None
+                p=aero_parameters(U,rho,chord,span,area,mass,payload,thrust,code,a,aircraft,e)
+                self.aero_state=(p,U,a,code,aircraft,span,area,length,e)
+                ref=self.reference if self.reference_key==(code,aircraft) else None
                 self.aax=plot_aero(self.af,self.panel,*self.aero_state,self.aforce.get(),reference=ref)
-                if coefficients(a,code,flap,d,h,p["re"],p["ar"],with_stall=True)[-1]:
+                if coefficients(a,code,p["re"],p["ar"],with_stall=True)[-1]:
                     self.aax.text(.02,.94,"STALL · estimated",transform=self.aax.transAxes,va="top",color="white",bbox=dict(fc="#ae371a"),zorder=15)
-                txt=aero_text(self.panel,p,a,code,flap,d,aircraft)
-                if ref is not None: txt+=f"\nReference overlay: {self.reference_name} (user-imported; check matching Re, Mach and flap settings). Normalized headers alpha_deg, cl, cd."
+                txt=aero_text(self.panel,p,a,code,aircraft)
+                if ref is not None: txt+=f"\nReference overlay: {self.reference_name} (user-imported; check matching Re, Mach and geometry). Normalized headers alpha_deg, cl, cd."
                 self.report(self.ar,txt)
                 self.ac.draw_idle(); self.ready("Airfoil and aircraft lab ready · model estimates vs NASA references.")
             except Exception as exc: self.error(exc)
@@ -1998,8 +1955,8 @@ def run_gui():
             pt=rotate2(np.array([event.xdata,event.ydata])-[.25,0],self.aero_state[2])+[.25,0]
             i=np.argmin(np.linalg.norm(self.panel.c-pt,axis=1))
             self.aax.scatter(*(rotate2(self.panel.c[i]-[.25,0],-self.aero_state[2])+[.25,0]),marker="+",s=90,lw=2.5,c=ORANGE,zorder=12)
-            p,U,a,code,flap,d,h,aircraft,*_=self.aero_state
-            text=aero_text(self.panel,p,a,code,flap,d,aircraft)
+            p,U,a,code,aircraft,*_=self.aero_state
+            text=aero_text(self.panel,p,a,code,aircraft)
             vel=self.panel.t[i]*self.panel.vt[i]*U
             text+=f"\n\nSELECTED SECTION PANEL\nx/c,z/c = {vector_text(rotate2(self.panel.c[i]-[.25,0],-a)+[.25,0])};  V = {vector_text(rotate2(vel,-a))} m/s;  Cp = {self.panel.cp[i]:+.4f};  V·n ≈ {vel@self.panel.n[i]:.3e} m/s."
             self.report(self.ar,text); self.ac.draw_idle()
@@ -2017,8 +1974,8 @@ def run_gui():
                     arr=np.array([[float(row[k]) for k in keys] for row in reader])
                 if arr.ndim!=2 or arr.shape[1]!=3 or len(arr)<2 or not np.isfinite(arr).all() or np.any(arr[:,2]<=0):
                     raise ValueError("CSV requires at least two finite rows and positive Cd.")
-                p,U,a,code,flap,d,h,aircraft,*_=self.aero_state
-                self.reference=arr[np.argsort(arr[:,0])]; self.reference_key=(code,flap,d,h,aircraft)
+                p,U,a,code,aircraft,*_=self.aero_state
+                self.reference=arr[np.argsort(arr[:,0])]; self.reference_key=(code,aircraft)
                 self.reference_name=Path(path).name
                 self.update_aero()
             except (ValueError,KeyError,OSError) as e: self.error(ValueError("Reference CSV must use alpha_deg,cl,cd headers. "+str(e)))
@@ -2030,8 +1987,8 @@ def run_gui():
             if self.aero_state is None:return
             path=filedialog.asksaveasfilename(defaultextension=".csv",filetypes=[("CSV file","*.csv")],initialfile="airfoil_polar.csv")
             if not path:return
-            p,U,a,code,flap,d,h,aircraft,span,area,length,e=self.aero_state
-            ang=np.arange(-20,30.01,.25); cl,cd,ld,lin=coefficients(ang,code,flap,d,h,p["re"],p["ar"],e)
+            p,U,a,code,aircraft,span,area,length,e=self.aero_state
+            ang=np.arange(-20,30.01,.25); cl,cd,ld,lin=coefficients(ang,code,p["re"],p["ar"],e)
             with open(path,"w",encoding="utf-8",newline="") as f:
                 w=csv.writer(f); w.writerow(["alpha_deg","CL_model","CD_model","L_over_D","Lift_N" if aircraft else "Lift_N_per_m","Drag_N" if aircraft else "Drag_N_per_m"])
                 w.writerows(zip(ang,cl,cd,ld,p["q"]*area*cl,p["q"]*area*cd))
@@ -2044,8 +2001,8 @@ def run_gui():
         def aero_to_tunnel(self):
             if self.aero_state is None:self.update_aero()
             if self.aero_state is None:return
-            p,U,a,code,flap,d,h,aircraft,span,area,length,e=self.aero_state
-            vals={"Flap":flap,"Deflection":d,"Hinge":h,"Shape":"Aircraft" if aircraft else "Airfoil wing","Airfoil":code,"Size":length if aircraft else p["chord"],
+            p,U,a,code,aircraft,span,area,length,e=self.aero_state
+            vals={"Shape":"Aircraft" if aircraft else "Airfoil wing","Airfoil":code,"Size":length if aircraft else p["chord"],
                   "Chord":p["chord"],"Span":span if aircraft else p["chord"]*3,"Speed":U,"Density":self.av["Density"].get(),"AoA":a,
                   "Mass":p["weight"]/9.80665,"Thrust":p["thrust"],"ForceCL":p["cl"],"ForceCD":p["cd"],"ForceArea":area if aircraft else p["chord"]**2*3,"Half":min(p["chord"]*.15,.35)}
             for key,value in vals.items(): self.tv[key].set(str(value))
@@ -2057,7 +2014,7 @@ def run_gui():
             self.section_play=tk.BooleanVar(value=True)
             self.root.after(90,self.section_tick)
             self.section(side,"SECTION WIND TUNNEL")
-            self.sv,self.sw=self.add_fields(side,[("Airfoil","NACA","2412",AIRFOILS),("Flap","Flap","None",FLAPS),("Deflection","Flap angle (°)",15,None),("Hinge","Hinge x/c",.75,None),("AoA","Body pitch (°)",5,None),("Chord","Chord (m)",1.6,None),("Speed","Speed (m/s)",40,None),("Density","Density (kg/m³)",1.225,None)])
+            self.sv,self.sw=self.add_fields(side,[("Airfoil","NACA","2412",AIRFOILS),("AoA","Body pitch (°)",5,None),("Chord","Chord (m)",1.6,None),("Speed","Speed (m/s)",40,None),("Density","Density (kg/m³)",1.225,None)])
             self.sopts={}
             for label in ("Streamlines","Bound circulation","Pressure coloring"):
                 var=self.sopts[label]=tk.BooleanVar(value=True)
@@ -2065,7 +2022,7 @@ def run_gui():
             ttk.Checkbutton(side,text="Animate particles",variable=self.section_play).pack(anchor="w")
             self.btn(side,"Solve section",self.solve_section,True)
             self.btn(side,"NASA profile report",lambda:webbrowser.open(NASA_DATA[self.sv["Airfoil"].get()]))
-            self.hint(side,"Wind stays along +X. Click the surface or fluid to inspect velocity. Flaps use a single deflected section. The inviscid flow remains attached beyond estimated stall.")
+            self.hint(side,"Wind stays along +X. Click the surface or fluid to inspect velocity. The inviscid flow remains attached beyond estimated stall.")
             self.sc.mpl_connect("button_press_event",self.section_click)
             self.sc.mpl_connect("draw_event",self.save_section_background)
 
@@ -2074,7 +2031,7 @@ def run_gui():
                 self.section_bg=self.sc.copy_from_bbox(self.section_state[0].bbox)
 
             for key,w in self.sw.items():
-                w.bind("<<ComboboxSelected>>" if key in ("Airfoil","Flap") else "<Return>",lambda e:self.solve_section())
+                w.bind("<<ComboboxSelected>>" if key=="Airfoil" else "<Return>",lambda e:self.solve_section())
 
         def section_tick(self):
             if self.section_state and self.nb.index(self.nb.select())==3 and self.section_play.get() and self.sopts["Streamlines"].get():
@@ -2100,13 +2057,12 @@ def run_gui():
 
         def solve_section(self):
             try:
-                v=self.sv;code=v["Airfoil"].get(); flap=v["Flap"].get()
-                d=self.num(v,"Deflection",-45,60);h=self.num(v,"Hinge",.55,.9)
+                v=self.sv;code=v["Airfoil"].get()
                 a=self.num(v,"AoA",-89,89);c=self.num(v,"Chord",.05,500)
                 U=self.num(v,"Speed",.1,340);rho=self.num(v,"Density",.01,5)
-                panel=AirfoilPanel(code,flap,d,h).set_angle(a)
+                panel=AirfoilPanel(code).set_angle(a)
                 Re=rho*U*c/1.81e-5
-                cl,cd,ld,_,stall=coefficients(a,code,flap,d,h,Re,with_stall=True)
+                cl,cd,ld,_,stall=coefficients(a,code,Re,with_stall=True)
                 self.sf.clear();ax,cp=self.sf.subplots(2,1,gridspec_kw={"height_ratios":[2.2,1]})
                 poly=rotate2(panel.poly-[.25,0],-a)
                 x=np.linspace(-1.1,1.55,116);z=np.linspace(-.9,.9,82)
@@ -2189,8 +2145,8 @@ Uniform + aligned doublet: a=√(κ/U); the circle r=a is a streamline and forms
 Strengths in Superposition can be zero or signed. Sources, sinks and vortices have singularities; the mask avoids evaluating them as regular fluid. Angular potentials may have a branch cut.
 
 3  |  AIRFOIL & AIRCRAFT
-NACA 4-digit geometry: first digit is maximum camber in percent chord; second is camber location in tenths of chord; final two are maximum thickness in percent chord. The solver uses a closed trailing-edge polynomial variant. The section flow is Hess–Smith source/vortex panel flow with the Kutta condition. Plain deflection is represented by a smooth hinge; split, slotted and Fowler flap flow uses an explicitly labelled single-element surrogate, with separate schematic for flap shape in section mode.
-Performance charts are calculated teaching estimates: thin-airfoil slope 2π per radian; aircraft finite-wing slope a₀/(1+a₀/(π e AR)); AR=b²/S and c=S/b. Cd includes an assumed profile drag term and aircraft induced drag CL²/(π e AR), plus estimated flap and stall penalties. The assumed stall envelope is illustrative, not a measured polar. Payload changes W and wing loading rather than Cl at a fixed angle/speed.
+NACA 4-digit geometry: first digit is maximum camber in percent chord; second is camber location in tenths of chord; final two are maximum thickness in percent chord. The solver uses a closed trailing-edge polynomial variant. The section flow is Hess–Smith source/vortex panel flow with the Kutta condition.
+Performance charts are calculated teaching estimates: thin-airfoil slope 2π per radian; aircraft finite-wing slope a₀/(1+a₀/(π e AR)); AR=b²/S and c=S/b. Cd includes an assumed profile drag term and aircraft induced drag CL²/(π e AR), plus estimated stall penalties. The assumed stall envelope is illustrative, not a measured polar. Payload changes W and wing loading rather than Cl at a fixed angle/speed.
 Lift L=q S CL; drag D=q S CD; q=½ρU². For section mode S=c×1 m, the result is N per meter of span. Steady flight requires L=W and T=D for the displayed level-flight reference. T and W do not apply to a freestanding airfoil section.
 Re=ρUc/μ, with μ=1.81×10⁻⁵ Pa·s; Mach≈U/343. The lab assumes steady, incompressible flow, so M>0.3 is warned. Neither inviscid solution models turbulent wake, viscosity, real separation, stall or compressible shocks. An aircraft's 3D mode has no lifting-line circulation wake, so its pressure residual is NOT a reliable estimate of actual lift or drag.
 
@@ -2198,7 +2154,7 @@ EXPERIMENTS
 • Sphere at zero angle: click the upstream stagnation point and compare Cₚ near +1 with side Cₚ≈−1.25.
 • Gauss/Green/Stokes: change quadrature order from 3 to 9 and compare the independent integrals; Green I is generally nonzero even if divergence and curl vanish.
 • Superpose uniform and doublet; change κ and compare cylinder radius.
-• Compare NACA 0012 and 2412 at 0° to see camber's effect; turn on a plain flap and compare polar curves as deflection increases.
+• Compare NACA 0012 and 2412 at 0° to see camber's effect.
 • Aircraft: increase payload without changing AoA; W rises while CL does not. Change span at fixed area to observe induced drag and aspect ratio.
 • Export plots with the Matplotlib toolbar and numerical results using the CSV buttons. Import a reference polar CSV with headers alpha_deg,cl,cd to overlay measured data on the three graphs. Reference files are supplied by the student; compare under matching test conditions.
 
@@ -2208,7 +2164,7 @@ The built-in links open the original official NASA/NACA publications. Geometry i
             body.insert("1.0",guide)
             refs=[("NASA TM-4741 — ordinates for NACA airfoils",NASA_GEOMETRY),("NACA Report 824 — summary of airfoil data",NASA_POLARS),
                   *[(f"NACA {k} — NASA-specific reference",v) for k,v in NASA_DATA.items()],
-                  ("NASA flap types (plain, split, slotted, Fowler)",NASA_FLAPS),("NASA NACA 4412 single-slotted flap experiment",NASA_FLAP_EXPERIMENT),("NASA Glenn — lift to drag ratio",NASA_LD)]
+                  ("NASA Glenn — lift to drag ratio",NASA_LD)]
             for i,(label,url) in enumerate(refs):
                 tag=f"source{i}"; body.insert("end",label+"\n",tag); body.tag_configure(tag,foreground=BLUE,underline=True)
                 body.tag_bind(tag,"<Button-1>",lambda e,u=url:webbrowser.open(u))
@@ -2224,14 +2180,14 @@ def self_test():
     start=__import__("time").perf_counter()
     for angle in (-25.,0.,24.5):
         assert bool(coefficients(angle,"2412",with_stall=True)[-1])==(angle!=0)
-    test=TunnelFlow(Body("Airfoil wing",2,"4412",10,1.6,9,"Plain",15,.75,True),40,8.5)
+    test=TunnelFlow(Body("Airfoil wing",2,"4412",10,1.6,9,True),40,8.5)
     assert np.allclose(test.world(test.wind),[40,0,0])
     assert np.allclose(test.local(test.world(test.centers)),test.centers)
     assert abs(test.gamma)>0 and len(test.wake())==6 and test.body.open_edges==0
     assert all(np.isfinite(line).all() for line,_,_ in test.wake())
     report=test.theorems(0,.05,3)
     assert np.isfinite(report["green_volume"]) and np.isfinite(report["stokes_line"])
-    print("PASS: fixed wind, XYZ transforms, flapped closed wing, six vortex paths and positive/negative stall.")
+    print("PASS: fixed wind, XYZ transforms, closed wing, six vortex paths and positive/negative stall.")
     # Analytical 2D checks: gradient of potential + rotated gradient of stream function.
     for kind in ["Uniform flow","Point source","Point sink","Free vortex","Doublet","Superposition","Uniform + doublet (cylinder)"]:
         m=Elementary(kind,8,21,11,13,9)
@@ -2251,7 +2207,7 @@ def self_test():
     assert abs(p.set_angle(0).cl)<1e-7
     assert .45<p.set_angle(5).cl<.75 and p.bc<1e-9 and abs(p.vt[0]+p.vt[-1])<1e-8
     p=AirfoilPanel("2412",n=45).set_angle(0); assert p.cl>.1
-    f=AirfoilPanel("2412","Plain",15,.75,n=45).set_angle(0); assert f.cl>p.cl
+    f=AirfoilPanel("4412",n=45).set_angle(0); assert f.cl>p.cl
     # Panel potential derivative (off-surface).
     q=np.array([[.9,.4,1.1]]); c=np.array([[0.,0.,0.]])
     v,phi=rectangular_influence(q,c,np.array([2]),.7,True)
@@ -2295,16 +2251,15 @@ def self_test():
     assert np.linalg.norm(h2-h1)>1
     print(f"PASS: smooth aircraft mesh {f.body.mesh_count:,} visual triangles, {len(f.centers)} solver panels, {f.body.open_edges} open/nonmanifold edges; {len(traces)} exterior advected traces.")
     # Aircraft dimensions and mass consistency.
-    p=aero_parameters(40,1.225,1,10,16,650,150,1300,"2412","None",0,.75,5,True)
+    p=aero_parameters(40,1.225,1,10,16,650,150,1300,"2412",5,True)
     assert abs(p["chord"]-1.6)<1e-9 and abs(p["ar"]-6.25)<1e-9 and abs(p["weight"]-800*9.80665)<1e-6
     assert p["cl"]>0 and p["cd"]>0 and np.isclose(p["ld"],p["cl"]/p["cd"])
     for code in AIRFOILS:
-        for flap in FLAPS:
-            pp=AirfoilPanel(code,flap,25,.75,n=35).set_angle(8)
-            assert np.isfinite(pp.cp).all() and pp.bc<1e-8 and np.isfinite(pp.cl)
-            a=np.arange(-20,31); cl,cd,ld,lin=coefficients(a,code,flap,25,.75,1e6,6.5)
-            assert np.all(np.isfinite(ld)) and np.all(cd>0)
-    print("PASS: analytical 2D gradients, source/vortex integrals, panel Kutta, sphere, all 6 3D bodies, all 15 airfoil/flap cases, aircraft parameters.")
+        pp=AirfoilPanel(code,n=35).set_angle(8)
+        assert np.isfinite(pp.cp).all() and pp.bc<1e-8 and np.isfinite(pp.cl)
+        a=np.arange(-20,31); cl,cd,ld,lin=coefficients(a,code,1e6,6.5)
+        assert np.all(np.isfinite(ld)) and np.all(cd>0)
+    print("PASS: analytical 2D gradients, source/vortex integrals, panel Kutta, sphere, all 6 3D bodies, all 3 airfoil cases, aircraft parameters.")
     print("Shape         Samples    max BC       Gauss error   Green-I error  Stokes error")
     for s,N,bc,g,h,st in results: print(f"{s:<13} {N:7d}  {bc:11.3e}  {g:11.3e}  {h:11.3e}  {st:11.3e}")
     print(f"Elapsed: {__import__('time').perf_counter()-start:.2f} s")
@@ -2320,14 +2275,14 @@ def demo(path):
     (out/"theorem_results.txt").write_text(theorem_text(flow,r),encoding="utf-8")
     f=make_figure((12,6)); m=Elementary("Uniform + doublet (cylinder)",10,0,0,0,10)
     plot_elementary(f,m,(1.3,1.1),"Both",3.5); f.savefig(out/"potential_flow.png",dpi=145)
-    f=make_figure((13,8)); panel=AirfoilPanel("2412","Plain",15,.75).set_angle(5)
-    p=aero_parameters(40,1.225,1,10,16,650,150,1300,"2412","Plain",15,.75,5,True)
-    plot_aero(f,panel,p,40,5,"2412","Plain",15,.75,True,10,16,8,.82,True)
+    f=make_figure((13,8)); panel=AirfoilPanel("2412").set_angle(5)
+    p=aero_parameters(40,1.225,1,10,16,650,150,1300,"2412",5,True)
+    plot_aero(f,panel,p,40,5,"2412",True,10,16,8,.82,True)
     f.savefig(out/"aircraft_polars.png",dpi=145)
-    f=make_figure((13,8)); panel=AirfoilPanel("4412","Fowler",18,.75).set_angle(6)
-    p=aero_parameters(30,1.225,1,1,1,0,0,0,"4412","Fowler",18,.75,6,False)
-    plot_aero(f,panel,p,30,6,"4412","Fowler",18,.75,False,1,1,1,.82,False)
-    f.savefig(out/"airfoil_flaps.png",dpi=145)
+    f=make_figure((13,8)); panel=AirfoilPanel("4412").set_angle(6)
+    p=aero_parameters(30,1.225,1,1,1,0,0,0,"4412",6,False)
+    plot_aero(f,panel,p,30,6,"4412",False,1,1,1,.82,False)
+    f.savefig(out/"airfoil_section.png",dpi=145)
     print(f"Example figures saved in {out.resolve()}")
 
 if __name__=="__main__":
