@@ -1,4 +1,19 @@
-# AeroLab 2 — Live Aerodynamics Laboratory
+# AeroLab — Live Aerodynamics Laboratory
+
+## V3 browser release
+
+[Launch V3 wind tunnel and airfoil tests](https://abdelrahman-ashraf1886.github.io/AeroLab/test-v3.html)
+
+- Live 3D triangular source-panel solver in a browser worker, with a regularized horseshoe-vortex field for lifting surfaces. The body rotates with angle of attack; freestream remains along world +X.
+- Editable numerical geometry, environment and load inputs; NACA and flap selectors in the wind tunnel. Wing area, span and mean chord are linked.
+- Dedicated 2D Hess–Smith airfoil tunnel, surface Cp graphs, circulation and clickable point velocity.
+- World XYZ axes, exact visible-triangle picking, local velocity components/direction, flux, divergence and curl sampled outside the mesh, and estimated stall alerts.
+- Elementary flows: blue dotted stream function and orange solid velocity potential.
+- Payload-only weight and internal fixed efficiency in the browser; the desktop Python V2 interface is retained below.
+
+The browser solver is steady, incompressible and educational. Stall envelopes and aerodynamic polars are estimates, not measured NASA data or separated-flow CFD. Flap types use a single-element deflection surrogate; slot gaps are not represented. NASA links are publication references. Numerical regression: `node tools/verify-v3.cjs`. Full integral-theorem quadrature is available in the Python desktop edition.
+
+## Python desktop V2
 
 A Python desktop simulation for aerospace students. Version 2 replaces the
 voxelized aircraft with smooth parameterized geometry, a triangular potential
