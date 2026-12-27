@@ -238,6 +238,10 @@ class AircraftGeometry:
             self.bounds=np.array([max(abs(self.xle),abs(self.xle+self.sweep*self.b/2+self.tip),abs(self.xle+self.root)),self.b/2,self.dihedral*self.b/2+.12*self.root])
         else:
             self.bounds=np.array([max(self.L/2,abs(self.xle),abs(self.xle+self.root),abs(self.xle+self.sweep*self.b/2+self.tip)),self.b/2,max(.24*self.L,self.dihedral*self.b/2+.12*self.root)])
+        profile=flap_surrogate(body.code,body.flap,body.delta,body.hinge,220)
+        upper,lower=profile[219::-1],profile[219:]
+        self.wing_profile=(np.maximum.accumulate(upper[:,0]),upper[:,1],np.maximum.accumulate(lower[:,0]),lower[:,1])
+        self.bounds[2]=max(self.bounds[2],self.root*np.max(abs(profile[:,1]))+self.dihedral*self.b/2)
         self.blend=.018*min(self.c,self.L)
 
     def foil_field(self,x,s,z,root,semi,taper,sweep,dihedral,xle,zbase,code):
@@ -245,9 +249,9 @@ class AircraftGeometry:
         chord=root*(1-(1-taper)*eta)
         xc=(x-(xle+sweep*a))/chord
         zz=z-zbase-dihedral*a
-        ux,uz,lx,lz=self.profiles[code]
+        ux,uz,lx,lz=self.wing_profile if semi==self.b/2 else self.profiles[code]
         top=np.interp(xc,ux,uz)*chord; bottom=np.interp(xc,lx,lz)*chord
-        return np.maximum.reduce(np.broadcast_arrays(-xc*chord,(xc-1)*chord,a-semi,zz-top,bottom-zz))
+        return np.maximum.reduce(np.broadcast_arrays(-xc*chord,(xc-min(ux[-1],lx[-1]))*chord,a-semi,zz-top,bottom-zz))
 
     def field(self,x,y,z):
         x,y,z=np.broadcast_arrays(x,y,z)
@@ -261,7 +265,7 @@ class AircraftGeometry:
         chord=self.finroot*(1-.58*eta); xc=(x-self.finx-.38*zz)/chord
         ux,uz,lx,lz=self.profiles["0010"]
         up=np.interp(xc,ux,uz)*chord;lo=np.interp(xc,lx,lz)*chord
-        fin=np.maximum.reduce([-xc*chord,(xc-1)*chord,-zz,zz-self.finheight,y-up,lo-y])
+        fin=np.maximum.reduce([-xc*chord,(xc-min(ux[-1],lx[-1]))*chord,-zz,zz-self.finheight,y-up,lo-y])
         return smooth_min(smooth_min(smooth_min(f,w,self.blend),tail,self.blend),fin,self.blend)
 
     def contains(self,p):
@@ -300,7 +304,7 @@ class AircraftGeometry:
             if vertical:pos=line
             else:pos=np.abs(line)
             c=root*(1-(1-taper)*pos/semispan)
-            prof=section(code,n)
+            prof=flap_surrogate(code,self.body.flap,self.body.delta,self.body.hinge,n)[:-1] if stations==57 else section(code,n)
             x=le+sweep*pos[:,None]+c[:,None]*prof[None,:,0]
             q=base+dihedral*pos[:,None]+c[:,None]*prof[None,:,1]
             span=np.broadcast_to(line[:,None],x.shape)
@@ -353,6 +357,8 @@ class AircraftGeometry:
         normal=vtk.vtkPolyDataNormals();normal.SetInputConnection(fair.GetOutputPort());normal.AutoOrientNormalsOn();normal.ConsistencyOn();normal.SplittingOff();normal.ComputePointNormalsOn();normal.Update()
         high=vtk.vtkPolyData();high.DeepCopy(normal.GetOutput())
         self.visual_mesh=self.loft_render_mesh()
+        # The isolated wing loft already has closed caps, including deflected tips.
+        if self.wing_only:high=self.visual_mesh
         # Conservative triangle count: exact integrals scale as N².
         target=760+int((max(9,min(17,resolution))-9)*90)
         dec=vtk.vtkQuadricDecimation();dec.SetInputData(high);dec.VolumePreservationOn()
@@ -417,6 +423,10 @@ class Body:
     span: float=4.
     chord: float=1.
     resolution: int=14
+    flap: str="None"
+    delta: float=0.
+    hinge: float=.75
+    vortex: bool=False
 
     def __post_init__(self):
         self.r=self.size/2
@@ -517,6 +527,20 @@ class TunnelFlow:
         self.body=body; self.U=U; self.rho=rho
         a=np.deg2rad(alpha); self.wind=U*np.array([np.cos(a),0,np.sin(a)])
         self.alpha=alpha
+        self.rotation=np.array([[np.cos(a),0,np.sin(a)],[0,1,0],[-np.sin(a),0,np.cos(a)]])
+        self.gamma=0.
+        self.stall=False
+        if body.smooth:
+            g=body.geometry
+            self.cl,self.cd,_,_,self.stall=coefficients(alpha,body.code,body.flap,body.delta,body.hinge,rho*U*body.chord/1.81e-5,body.span/body.chord,with_stall=True)
+            if body.vortex:
+                self.gamma=.5*U*body.chord*float(self.cl)
+                self.core=max(.035*body.chord,.008*body.span)
+                def quarter(y,c):
+                    return np.array([g.xle+g.sweep*abs(y)+.25*c,y,g.zwing+g.dihedral*abs(y)+float(camber(body.code,.25))*c])
+                left,right=quarter(-g.b/2,g.tip),quarter(g.b/2,g.tip)
+                downstream=unit(self.wind)*max(body.bounds)*5
+                self.horse=[left+downstream,left,quarter(0,g.root),right,right+downstream]
         if body.shape=="Sphere":
             # Exact sphere solution, with a sampling mesh only for picking.
             ph=np.linspace(0,2*np.pi,36,endpoint=False); th=np.linspace(.07,np.pi-.07,20)
@@ -537,17 +561,47 @@ class TunnelFlow:
                 vi,_=self.influence(self.centers[k:k+chunk])
                 A[k:k+chunk]=np.einsum('ijk,ik->ij',vi,self.normals[k:k+chunk])
             np.fill_diagonal(A,.5)
-            rhs=-self.normals@self.wind
+            incident=self.wind+self.induced(self.centers)
+            rhs=-np.sum(self.normals*incident,axis=1)
             sol=solve(A,np.c_[rhs,np.ones(N)],check_finite=False)
             self.sigma=sol[:,0]-sol[:,1]*((self.areas@sol[:,0])/(self.areas@sol[:,1]))
-            self.bc=float(np.max(abs(A@self.sigma+self.normals@self.wind)))
+            self.bc=float(np.max(abs(A@self.sigma-rhs)))
             self.source_net=float(self.areas@self.sigma)
             self.surface_v=np.empty_like(self.centers)
             for k in range(0,N,chunk):
                 vi,_=self.influence(self.centers[k:k+chunk])
                 for idx in range(k,min(k+chunk,N)):vi[idx-k,idx]=.5*self.normals[idx]
-                self.surface_v[k:k+chunk]=self.wind+np.einsum('ijk,j->ik',vi,self.sigma)
+                self.surface_v[k:k+chunk]=incident[k:k+chunk]+np.einsum('ijk,j->ik',vi,self.sigma)
         self.surface_cp=1-np.sum(self.surface_v**2,axis=1)/U**2
+
+    def world(self,p):
+        return np.asarray(p)@self.rotation.T
+
+    def local(self,p):
+        return np.asarray(p)@self.rotation
+
+    def induced(self,p):
+        v=np.zeros_like(p,dtype=float)
+        if abs(self.gamma)<1e-12:return v
+        for a,b in zip(self.horse,self.horse[1:]):
+            u=p-a; w=p-b; d=b-a; cross=np.cross(u,w)
+            direction=u/np.maximum(np.linalg.norm(u,axis=1)[:,None],EPS)-w/np.maximum(np.linalg.norm(w,axis=1)[:,None],EPS)
+            v+=cross*((self.gamma/(4*np.pi))*(direction@d)/(np.sum(cross**2,axis=1)+self.core**2*(d@d)))[:,None]
+        return v
+
+    def wake(self):
+        if abs(self.gamma)<1e-8:return []
+        if hasattr(self,"wake_cache"):return self.wake_cache
+        ang=np.arange(3)*2*np.pi/3
+        offsets=self.local(np.c_[np.full(3,.8*self.body.chord),2.3*self.core*np.cos(ang),2.3*self.core*np.sin(ang)])
+        p=np.vstack([tip+offsets for tip in self.horse[1::2]])
+        steps=[p]; dt=max(self.body.bounds)*.018/self.U
+        for _ in range(85):
+            v=self.evaluate(p)[0]
+            p=p+dt*self.evaluate(p+.5*dt*v)[0]
+            steps.append(p)
+        self.wake_cache=[(line,np.arange(len(line))*dt,np.full(len(line),self.U)) for line in np.stack(steps,axis=1)]
+        return self.wake_cache
 
     def evaluate(self,points,phi=False):
         P=np.asarray(points,float).reshape(-1,3)
@@ -561,7 +615,7 @@ class TunnelFlow:
         for k in range(0,len(P),80 if self.body.smooth else 180):
             p=P[k:k+(80 if self.body.smooth else 180)]
             v,f=self.influence(p,phi)
-            vs.append(self.wind+np.einsum('ijk,j->ik',v,self.sigma))
+            vs.append(self.wind+self.induced(p)+np.einsum('ijk,j->ik',v,self.sigma))
             if phi: ps.append(p@self.wind+f@self.sigma)
         return (np.concatenate(vs) if vs else np.empty((0,3))),((np.concatenate(ps) if ps else np.empty(0)) if phi else None)
 
@@ -607,7 +661,7 @@ class TunnelFlow:
                 faces.append(a+q); normal=np.zeros(3); normal[axis]=sign; normals.append(np.tile(normal,(len(a),1)))
         F=np.concatenate(faces); N=np.concatenate(normals); weights=np.tile(W,6)
         vf,pf=self.evaluate(F,True); normalv=np.sum(vf*N,axis=1)
-        flux=float(weights@normalv); green_boundary=float(weights@(pf*normalv))
+        flux=float(weights@normalv); green_boundary=float(weights@(pf*np.sum((vf-self.induced(F))*N,axis=1)))
         volume_axis=np.meshgrid(g,g,g,indexing="ij"); Vp=q+np.column_stack([a.ravel() for a in volume_axis])
         vw=(w[:,None,None]*w[None,:,None]*w[None,None,:]).ravel()
         vv,pv=self.evaluate(Vp,True)
@@ -620,7 +674,13 @@ class TunnelFlow:
             J[:,:,axis]=(va-vb)/(2*step)
         div=np.trace(J,axis1=1,axis2=2)
         gauss_volume=float(vw@div)
-        green_volume=float(vw@(np.sum(vv*vv,axis=1)+pv*div))
+        grad=vv-self.induced(Vp)
+        lap=div.copy()
+        if self.gamma:
+            for axis in range(3):
+                d=np.eye(3)[axis]*step
+                lap-=(self.induced(Vp+d)[:,axis]-self.induced(Vp-d)[:,axis])/(2*step)
+        green_volume=float(vw@(np.sum(grad*grad,axis=1)+pv*lap))
         # Stokes on the XY, YZ or ZX plane whose axis is nearest the normal.
         ax=int(np.argmax(abs(n))); i,j=(ax+1)%3,(ax+2)%3
         square=np.zeros((len(W),3)); square[:,i]=G.ravel(); square[:,j]=H.ravel(); square+=q
@@ -653,7 +713,7 @@ def alpha_zero(code):
     dz=np.where(x<p,2*m/p**2*(p-x),2*m/(1-p)**2*(p-x))
     return float(trapezoid(dz*(1-np.cos(th)),th)/np.pi)
 
-def coefficients(alpha,code,flap="None",deflection=0.,hinge=.75,reynolds=2e6,aspect=None,e=.82):
+def coefficients(alpha,code,flap="None",deflection=0.,hinge=.75,reynolds=2e6,aspect=None,e=.82,with_stall=False):
     """Pedagogical engineering estimates, NOT digitized NASA curves.
     Thin-airfoil theory, finite-wing lifting-line slope, assumed profile polar,
     heuristic stall envelope + flap effects. Angles deg."""
@@ -678,7 +738,8 @@ def coefficients(alpha,code,flap="None",deflection=0.,hinge=.75,reynolds=2e6,asp
     flapdrag={"None":0.,"Plain":.065,"Split":.13,"Slotted":.052,"Fowler":.065}[flap]*np.sin(abs(d))**1.5
     cd=cd0+flapdrag+.018*cl**2+.38*(1-np.exp(-.7*(pos+neg)))
     if aspect is not None: cd=cd+cl**2/(np.pi*e*aspect)
-    return cl,cd,cl/np.maximum(cd,EPS),cl_linear
+    values=(cl,cd,cl/np.maximum(cd,EPS),cl_linear)
+    return values+((cl_linear>=clmax)|(cl_linear<=clmin),) if with_stall else values
 
 def aero_parameters(U,rho,chord,span,area,mass,payload,thrust,code,flap,delta,hinge,alpha,aircraft,e=.82):
     # S and span are authoritative; chord is mean geometric c=S/b in aircraft mode.
@@ -715,20 +776,17 @@ def plot_elementary(fig,model,point,view="Both",width=4):
         mode=("Streamlines" if idx==0 else "Potential") if view=="Both" else view
         if mode=="Streamlines":
             im=ax.pcolormesh(X,Y,np.ma.masked_where(mask,speed),cmap="viridis",vmin=0,vmax=vmax,shading="auto")
-            ax.streamplot(x,y,u,v,color="#ffffff",linewidth=.7,density=1.15,arrowsize=.9)
+            ax.contour(X,Y,np.ma.masked_where(mask,psi),levels=22,colors="#87ddff",linestyles="dotted",linewidths=1.5)
             fig.colorbar(im,ax=ax,shrink=.73,label="Speed |V| (m/s)")
             style_axis(ax,"Streamlines / velocity")
         else:
             p=np.ma.masked_where(mask,phi)
             mx=np.percentile(abs(p.compressed()),95) if p.count() else 1
             mx=max(mx,.01)
-            im=ax.contourf(X,Y,p,levels=np.linspace(-mx,mx,23),cmap="RdBu_r",extend="both")
-            ax.contour(X,Y,p,levels=13,colors="#ffffff",linewidths=.6,alpha=.65)
-            # Stream functions are orthogonal to equipotentials away from singularities.
+            ax.contour(X,Y,p,levels=22,colors="#d56114",linewidths=1.2,linestyles="solid")
             ps=np.ma.masked_where(mask,psi)
-            if np.ptp(ps.compressed())>EPS: ax.contour(X,Y,ps,levels=15,colors=INK,linewidths=.55,linestyles="dashed",alpha=.6)
-            fig.colorbar(im,ax=ax,shrink=.73,label="φ (m²/s)")
-            style_axis(ax,"Velocity potential φ / dashed ψ")
+            if np.ptp(ps.compressed())>EPS: ax.contour(X,Y,ps,levels=22,colors="#007bbd",linewidths=1.4,linestyles="dotted")
+            style_axis(ax,"Orange solid φ  ·  Blue dotted ψ")
         if model.kind!="Uniform flow":
             rad=.09
             if model.kind=="Uniform + doublet (cylinder)" and model.U>0 and model.kappa>0: rad=max(rad,np.sqrt(model.kappa/model.U))
@@ -747,7 +805,7 @@ def trace_flow(flow,density=1):
     step; retain physical travel time for advection of moving tracers."""
     b=flow.body; scale=max(b.bounds); smooth=b.smooth
     x0=-max(b.bounds[0]*1.65,scale*1.12); xmax=-x0
-    wind=unit(flow.wind); slope=wind[2]/max(wind[0],.1)
+
     if smooth:
         geo=b.geometry
         ybase=np.linspace(-.94*b.span/2,.94*b.span/2,9 if density==1 else 13)
@@ -763,7 +821,7 @@ def trace_flow(flow,density=1):
     else:
         yy,zz=np.meshgrid(np.linspace(-.88*b.bounds[1],.88*b.bounds[1],7 if density==1 else 9),np.linspace(-.85*b.bounds[2],.85*b.bounds[2],5 if density==1 else 7))
         yz=np.c_[yy.ravel(),zz.ravel()]
-    seeds=np.c_[np.full(len(yz),x0),yz[:,0],yz[:,1]+x0*slope]
+    seeds=flow.local(np.c_[np.full(len(yz),x0),yz[:,0],yz[:,1]])
     pos=seeds.copy();active=np.ones(len(pos),bool)
     dt=np.zeros(len(pos)); maxsteps=310
     paths=np.full((maxsteps,len(pos),3),np.nan); times=np.full((maxsteps,len(pos)),np.nan); speeds=np.full((maxsteps,len(pos)),np.nan)
@@ -795,7 +853,8 @@ def trace_flow(flow,density=1):
             vv,_=flow.evaluate(mid[bad]);mv[bad]=vv;mags[bad]=np.linalg.norm(vv,axis=1)
             new[bad]=p[bad]+step[bad,None]*vv/np.maximum(mags[bad,None],EPS)
             bad=b.solid(new)|b.solid(mid)
-        ok=(~bad)&(mag>.006*flow.U)&(new[:,0]<xmax)&(new[:,0]>x0-scale*.3)&(abs(new[:,1])<b.bounds[1]+scale*.6)&(abs(new[:,2])<b.bounds[2]+scale*1.2)
+        world=flow.world(new)
+        ok=(~bad)&(mag>.006*flow.U)&(world[:,0]<xmax)&(world[:,0]>x0-scale*.3)&(abs(world[:,1])<b.bounds[1]+scale*.6)&(abs(world[:,2])<b.bounds[2]+scale*1.2)
         active[idx[~ok]]=False;good=idx[ok]
         pos[good]=new[ok];dt[good]+=step[ok]/np.maximum(mags[ok],.005*flow.U)
         paths[k,good]=pos[good];times[k,good]=dt[good];speeds[k,good]=mags[ok]
@@ -840,12 +899,17 @@ def slice_plot(fig,flow,y0,report=None):
         chord=g.root*(1-(1-g.taper)*eta);le=g.xle+g.sweep*abs(y0)
         zc=g.zwing+g.dihedral*abs(y0);zl=max(.76*chord,.03*scale)
         xmin,xmax=le-.55*chord,le+1.70*chord
+    center=flow.world([(xmin+xmax)/2,y0,zc])
+    dx=(xmax-xmin)/2
+    xmin,xmax=center[0]-dx,center[0]+dx
+    zc=center[2];zl=max(zl,abs(np.sin(np.deg2rad(flow.alpha)))*dx+.2*zl)
     if not hasattr(flow,"slice_cache"):flow.slice_cache={}
     key=round(float(y0),4)
     if key not in flow.slice_cache:
         x=np.linspace(xmin,xmax,100);z=np.linspace(zc-zl,zc+zl,66);X,Z=np.meshgrid(x,z)
-        pts=np.c_[X.ravel(),np.full(X.size,y0),Z.ravel()]
+        pts=flow.local(np.c_[X.ravel(),np.full(X.size,y0),Z.ravel()])
         mask=b.solid(pts);v=np.zeros_like(pts);v[~mask],_=flow.evaluate(pts[~mask])
+        v=flow.world(v)
         if len(flow.slice_cache)>16:flow.slice_cache.clear()
         flow.slice_cache[key]=(x,z,X,Z,mask.reshape(X.shape),v)
     x,z,X,Z,mask,v=flow.slice_cache[key]
@@ -854,7 +918,7 @@ def slice_plot(fig,flow,y0,report=None):
     ax.streamplot(x,z,np.ma.masked_where(mask,U),np.ma.masked_where(mask,W),color="white",linewidth=.53,density=.92,arrowsize=.75)
     if mask.any():ax.contourf(X,Z,mask.astype(float),levels=[.5,1.5],colors=[INK])
     if report is not None and abs(y0-report["point"][1])<scale*.015:
-        ax.scatter(report["point"][0],report["point"][2],c=ORANGE,s=45,marker="+",lw=1.6,zorder=8)
+        ax.scatter(*flow.world(report["point"])[[0,2]],c=ORANGE,s=45,marker="+",lw=1.6,zorder=8)
     ax.set(xlim=(x[0],x[-1]),ylim=(z[0],z[-1]),xlabel="x (m)",ylabel="z (m)",aspect="equal")
     style_axis(ax,f"y = {y0:.2f} m · velocity section")
     fig.colorbar(im,ax=ax,orientation="horizontal",shrink=.82,pad=.09,aspect=24,label="|V| / U∞")
@@ -915,7 +979,7 @@ class LiveWindTunnel:
         p=self.vtk.vtkCellPicker();p.SetTolerance(.004);p.PickFromListOn();p.AddPickList(self.geometry_actor)
         w,h=self.window.GetSize(); px=e.x*w/max(self.widget.winfo_width(),1);py=(self.widget.winfo_height()-e.y-1)*h/max(self.widget.winfo_height(),1)
         if p.Pick(px,py,0,self.renderer):
-            hit=np.array(p.GetPickPosition());self.on_pick(hit)
+            hit=np.array(p.GetPickPosition());self.on_pick(hit,np.array(p.GetPickNormal()))
     def pan_press(self,e):
         self.drag=(e.x,e.y,e.x,e.y);self.drag_mode="pan"
     def pan_motion(self,e):
@@ -1051,6 +1115,11 @@ class LiveWindTunnel:
         self.particle_actor=self.poly_actor(self.particle_poly,color=(.73,.99,1.),opacity=1.,width=2.4)
         self.particle_actor.GetProperty().LightingOff()
         self.particle_actor.GetProperty().SetRenderLinesAsTubes(False)
+        if getattr(self,"show_wake",True):
+            for line,clock,speed in flow.wake():
+                actor=self.poly_actor(self.poly_lines(line,[np.arange(len(line))]),color=(.83,.46,1.),width=2.)
+                actor.GetProperty().LightingOff()
+                self.traces=self.traces+[(line,clock,speed)]
         if show_arrows:
             # Sparse true local direction arrows; glyphs are depth tested.
             X,Y,Z=np.meshgrid(np.linspace(-1.2*b.bounds[0],1.2*b.bounds[0],7),np.linspace(-b.bounds[1],b.bounds[1],6),np.linspace(-max(b.bounds[2],.16*s),max(b.bounds[2],.16*s),3))
@@ -1074,10 +1143,16 @@ class LiveWindTunnel:
         pa.GetProperty().LightingOff()
         probe_line=self.poly_actor(self.poly_lines(np.vstack([p,p+unit(report["surface_v"])*s*.24]),[np.arange(2)]),color=(1,.62,.25),width=3.)
         probe_line.GetProperty().LightingOff()
+        if getattr(self,"hit",(None,))[0] is flow:
+            _,hit,vel=self.hit
+            ball(hit,.014*s,(1.,.82,.25))
+            for i,col in enumerate(((1.,.35,.35),(.35,1.,.45),(.36,.62,1.))):
+                end=hit+np.eye(3)[i]*unit(vel)[i]*.18*s
+                self.poly_actor(self.poly_lines(np.vstack([hit,end]),[np.arange(2)]),color=col,width=3.).GetProperty().LightingOff()
         if show_forces and force_values:
             mass,thrust,cl,cd,area=force_values;wind=unit(flow.wind);lift_dir=np.array([-wind[2],0,wind[0]])
             dynamic=.5*flow.rho*flow.U**2*area
-            forces=[(dynamic*cl,lift_dir,(.25,.63,1.),"L"),(dynamic*cd,wind,(1.,.53,.2),"D"),(mass*9.80665,np.array([0,0,-1.]),(.92,.90,.78),"W"),(thrust,-wind,(.24,.87,.65),"T")]
+            forces=[(dynamic*cl,lift_dir,(.25,.63,1.),"L"),(dynamic*cd,wind,(1.,.53,.2),"D"),(mass*9.80665,-lift_dir,(.92,.90,.78),"W"),(thrust,-wind,(.24,.87,.65),"T")]
             maximum=max(max(abs(f[0]) for f in forces),1)
             for value,d,col,label in forces:
                 if abs(value)<1e-8:continue
@@ -1089,6 +1164,12 @@ class LiveWindTunnel:
                 tr=vtk.vtkTransform();tr.SetMatrix(matrix);f=vtk.vtkTransformPolyDataFilter();f.SetTransform(tr);f.SetInputConnection(src.GetOutputPort());f.Update()
                 self.poly_actor(f.GetOutput(),color=col)
                 text=vtk.vtkBillboardTextActor3D();text.SetInput(f"{label} {abs(value):.0f} N");text.SetPosition(*(end*1.12));text.GetTextProperty().SetColor(*col);text.GetTextProperty().SetFontSize(15);text.GetTextProperty().SetBold(True);self.renderer.AddActor(text)
+        # The solver works in body coordinates. Rotate the whole scene into the fixed wind tunnel.
+        transform=vtk.vtkTransform();transform.RotateY(flow.alpha)
+        props=self.renderer.GetViewProps();props.InitTraversal()
+        for _ in range(props.GetNumberOfItems()):
+            actor=props.GetNextProp()
+            if actor.IsA("vtkProp3D"):actor.SetUserTransform(transform)
         # Compact viewport legend / state text.
         text=vtk.vtkTextActor();text.SetInput("STEADY POTENTIAL FLOW   •   "+("TRIANGULAR PANELS" if b.smooth else "ANALYTICAL / SQUARE PANELS"))
         text.SetPosition(14,15);text.GetTextProperty().SetFontSize(13);text.GetTextProperty().SetColor(.7,.84,.88);self.renderer.AddActor2D(text)
@@ -1122,6 +1203,14 @@ class LiveWindTunnel:
         if w==0 or h==0:return
         arr=vtk_to_numpy(out.GetPointData().GetScalars()).reshape(h,w,3)[::-1].copy()
         self.last_image=Image.fromarray(arr)
+        if getattr(self,"axes",True):
+            from PIL import ImageDraw
+            draw=ImageDraw.Draw(self.last_image)
+            matrix=self.renderer.GetActiveCamera().GetViewTransformMatrix()
+            for i,(label,color) in enumerate(zip("XYZ",("#ff7777","#75f498","#78bfff"))):
+                x=54+33*matrix.GetElement(0,i);y=h-76-33*matrix.GetElement(1,i)
+                draw.line((54,h-76,x,y),fill=color,width=3)
+                draw.text((x+2,y-9),label,fill=color)
         tw,th=self.widget.winfo_width(),self.widget.winfo_height()
         shown=self.last_image if (tw,th)==(w,h) else self.last_image.resize((tw,th),Image.Resampling.BILINEAR)
         self.photo=self.ImageTk.PhotoImage(shown,master=self.widget)
@@ -1279,16 +1368,16 @@ def plot_aero(fig,panel,params,U,alpha,code,flap,delta,hinge,aircraft,span,area,
     fig.clear(); gs=fig.add_gridspec(2,3,height_ratios=[1.22,1])
     ax=fig.add_subplot(gs[0,:2]); side=fig.add_subplot(gs[0,2])
     x=np.linspace(-.55,1.6,126); y=np.linspace(-.64,.64,90); X,Y=np.meshgrid(x,y)
-    pts=np.c_[X.ravel(),Y.ravel()]; inside=panel.inside(pts); v=panel.velocity(pts)
+    pts=rotate2(np.c_[X.ravel(),Y.ravel()] - [.25,0],alpha)+[.25,0]; inside=panel.inside(pts); v=rotate2(panel.velocity(pts),-alpha)
     sp=np.linalg.norm(v,axis=1).reshape(X.shape)
     mask=inside.reshape(X.shape)
     im=ax.pcolormesh(X,Y,np.ma.masked_where(mask,sp),shading="auto",vmin=.0,vmax=1.9,cmap="viridis")
     ax.streamplot(x,y,np.ma.masked_where(mask,v[:,0].reshape(X.shape)),np.ma.masked_where(mask,v[:,1].reshape(X.shape)),color="white",linewidth=.65,density=1.2,arrowsize=.78)
-    ax.fill(*panel.poly.T,fc=INK,ec="white",lw=.8,zorder=6)
+    ax.fill(*(rotate2(panel.poly-[.25,0],-alpha)+[.25,0]).T,fc=INK,ec="white",lw=.8,zorder=6)
     ax.axhline(0,xmin=.26,xmax=.72,color="#b9d2da",ls="--",lw=.6,zorder=7)
     # Forces in body coordinates; arrows scale independently from physical units for legibility.
     if show_forces:
-        wind=panel.wind; lift=np.array([-wind[1],wind[0]])
+        wind=np.array([1.,0.]); lift=np.array([-wind[1],wind[0]])
         terms=[(params["lift"],lift,BLUE,"L"),(params["drag"],wind,ORANGE,"D")]
         if aircraft: terms += [(params["weight"],-lift,INK,"W"),(params["thrust"],-wind,TEAL,"T")]
         maxf=max(max(abs(t[0]) for t in terms),1.)
@@ -1304,7 +1393,7 @@ def plot_aero(fig,panel,params,U,alpha,code,flap,delta,hinge,aircraft,span,area,
     fig.colorbar(im,ax=ax,shrink=.7,label="|V| / U∞")
     if aircraft: draw_aircraft(side,span,area,length,params)
     else: draw_flap_schematic(side,code,flap,delta,hinge)
-    ang=np.linspace(-20,30,301)
+    ang=np.linspace(min(-20,alpha),max(30,alpha),301)
     cl,cd,ld,lin=coefficients(ang,code,flap,delta,hinge,params["re"],params["ar"],e)
     for ax1,yval,current,ttl,ylabel,color in zip([fig.add_subplot(gs[1,k]) for k in range(3)],[cl,cd,ld],
              [params["cl"],params["cd"],params["ld"]],
@@ -1318,7 +1407,7 @@ def plot_aero(fig,panel,params,U,alpha,code,flap,delta,hinge,aircraft,span,area,
             ax1.legend(loc="lower right",fontsize=7,framealpha=.8)
         ax1.axvline(alpha,color=MUTED,ls="--",lw=.9); ax1.scatter(alpha,current,c=color,edgecolors="white",s=58,zorder=5)
         ax1.axhline(0,color=GRID,lw=.8); ax1.grid(alpha=.45,color=GRID)
-        ax1.set(xlabel="Angle of attack α (°)",ylabel=ylabel,xlim=(-20,30))
+        ax1.set(xlabel="Angle of attack α (°)",ylabel=ylabel,xlim=(ang[0],ang[-1]))
         ax1.text(.04,.94,f"{current:.3f}",transform=ax1.transAxes,color=color,fontweight="bold",va="top",fontsize=10)
     return ax
 
@@ -1327,8 +1416,10 @@ def vector_text(v):
 
 def theorem_text(f,r):
     def fmt(a,b): return f"{a:+.6e}     {b:+.6e}     |Δ|={abs(a-b):.2e}"
+    r={k:f.world(v) if k in ("point","normal","surface_v","velocity","probe","curl") else v for k,v in r.items()}
     p,n=r["point"],r["normal"]
-    text=f"""SURFACE PROBE  (exterior limit)
+    text=f"""SURFACE PROBE · nearest panel, world XYZ (exterior limit)
+Green I and φ use the potential component only. Gauss and Stokes include the vortex.
 p = {vector_text(p)} m      n = {vector_text(n)}
 V = {vector_text(r["surface_v"])} m/s      |V| = {np.linalg.norm(r["surface_v"]):.5g} m/s
 V·n = {r["surface_normal_flux"]:+.5e} m/s   (local volume flux per unit surface area)
@@ -1347,7 +1438,7 @@ Curl at q = {vector_text(r["curl"])} 1/s
 """
     descr="Exact analytical sphere potential flow." if f.body.shape=="Sphere" else f"{len(f.centers)} {'triangular source panels on smooth aircraft geometry' if f.body.smooth else 'square source panels on a voxelized surface'}. Max normal boundary residual: {f.bc:.2e} m/s; net source: {f.source_net:.2e} m³/s."
     if f.body.smooth:descr+=f" Rendering mesh: {f.body.mesh_count:,} loft triangles; solver open/nonmanifold edges: {f.body.open_edges}."
-    F=f.pressure_force()
+    F=f.world(f.pressure_force())
     return text+f"MODEL: {descr}\nIdeal net pressure force: {vector_text(F)} N (no viscous drag; nonzero discrete residual is not validated aerodynamic lift or drag).\nThe cube is outside the solid; Stokes uses its central coordinate plane. Results converge with quadrature. The theorems verify a specified velocity field; they do not by themselves solve it."
 
 def elementary_text(model,point,rho):
@@ -1392,7 +1483,7 @@ def run_gui():
             from concurrent.futures import ThreadPoolExecutor
             self.t_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix="AeroLab solver")
             self.t_busy=False;self.t_future=None
-            self.root=tk.Tk(); self.root.title("AeroLab 2 — Live aerodynamics laboratory")
+            self.root=tk.Tk(); self.root.title("AeroLab 3 — Live aerodynamics laboratory")
             self.root.geometry("1580x970"); self.root.minsize(1260,760)
             self.root.configure(bg=BG)
             style=ttk.Style(self.root)
@@ -1411,7 +1502,7 @@ def run_gui():
             style.configure("TCheckbutton",background=BG)
             header=tk.Frame(self.root,bg=INK,height=66)
             header.pack(fill="x"); header.pack_propagate(False)
-            tk.Label(header,text="AeroLab 2",font=("Segoe UI",23,"bold"),bg=INK,fg="white").pack(side="left",padx=(24,19))
+            tk.Label(header,text="AeroLab 3",font=("Segoe UI",23,"bold"),bg=INK,fg="white").pack(side="left",padx=(24,19))
             tk.Label(header,text="LIVE AERODYNAMICS LAB",font=("Segoe UI",10,"bold"),bg=INK,fg="#a9ccd3").pack(side="left")
             tk.Label(header,text="SI units   •   potential flow + estimated polars",font=("Segoe UI",10),bg=INK,fg="#c1d4df").pack(side="right",padx=22)
             self.status=tk.StringVar(value="Ready")
@@ -1420,7 +1511,7 @@ def run_gui():
             self.reference=None; self.reference_key=None; self.reference_name=None
             self.flow=None; self.panel=None; self.element=None; self.tunnel_r=None; self.aero_state=None
             self.tunnel_index=0; self.point2=(1.3,1.1); self.t_display=(25,-65)
-            self.build_tunnel(); self.build_elementary(); self.build_aero(); self.build_guide()
+            self.build_tunnel(); self.build_elementary(); self.build_aero(); self.build_section(); self.build_guide()
             self.nb.bind("<<NotebookTabChanged>>",self.tab_changed)
             self.root.protocol("WM_DELETE_WINDOW",self.close)
             self.root.after(120,self.update_tunnel)
@@ -1429,6 +1520,7 @@ def run_gui():
             idx=self.nb.index(self.nb.select())
             self.live.visible=idx==0
             if idx==0 and self.live.flow:self.live.render()
+            if idx==3 and self.section_state is None:self.root.after(70,self.solve_section)
             if idx==1 and self.element is None: self.root.after(70,self.update_elementary)
             if idx==2 and self.panel is None: self.root.after(70,self.update_aero)
 
@@ -1480,7 +1572,16 @@ def run_gui():
             ttk.Label(bar,text="Animation",background="white").pack(side="left",padx=(12,4))
             self.anim_speed=tk.DoubleVar(value=.22)
             self.anim_readout=tk.StringVar(value="0.22×")
-            ttk.Scale(bar,from_=.05,to=1.0,variable=self.anim_speed,command=self.change_anim_speed,length=103).pack(side="left",padx=4)
+            rate=ttk.Entry(bar,textvariable=self.anim_speed,width=6)
+            rate.pack(side="left",padx=4)
+            def set_rate(event):
+                try:
+                    value=self.anim_speed.get()
+                    if not .001<=value<=10:raise ValueError
+                    self.change_anim_speed(value)
+                except (ValueError,tk.TclError):
+                    self.anim_speed.set(self.live.speed)
+            rate.bind("<Return>",set_rate);rate.bind("<FocusOut>",set_rate)
             ttk.Label(bar,textvariable=self.anim_readout,background="white",width=5).pack(side="left")
             self.flow_status=tk.StringVar(value="Waiting for solver")
             ttk.Label(bar,textvariable=self.flow_status,background="white",foreground=TEAL,font=("Segoe UI",9,"bold")).pack(side="right",padx=8)
@@ -1498,6 +1599,7 @@ def run_gui():
             section=tk.Frame(right,bg="white",highlightbackground=GRID,highlightthickness=1)
             section.pack(fill="x",pady=(0,6))
             tk.Label(section,text="Flow conditions",font=("Segoe UI",11,"bold"),bg="white",fg=INK).pack(anchor="w",padx=12,pady=(10,4))
+            self.stall_label=tk.Label(section,bg="white",fg=TEAL,font=("Segoe UI",11,"bold"));self.stall_label.pack(anchor="w",padx=12)
             self.tstats=tk.StringVar(value="U∞    — m/s\nMach    —\nPanels    —\nStreamlines    —")
             tk.Label(section,textvariable=self.tstats,bg="white",fg=MUTED,font=("Segoe UI",10),justify="left",anchor="w",padx=12,pady=8).pack(fill="x")
             row=ttk.Frame(right);row.pack(fill="x",pady=(3,4))
@@ -1536,12 +1638,27 @@ def run_gui():
             if hasattr(self,"live"):self.live.speed=float(value)
             self.anim_readout.set(f"{float(value):.2f}×")
 
-        def pick_surface(self,point):
+        def pick_surface(self,point,normal=None):
             if self.flow is None or self.t_busy:return
             try:
-                self.tunnel_index=int(np.argmin(np.linalg.norm(self.flow.centers-point,axis=1)))
+                self.tunnel_index=int(np.argmin(np.linalg.norm(self.flow.centers-self.flow.local(point),axis=1)))
+                normal=unit(normal) if normal is not None else self.flow.world(self.flow.normals[self.tunnel_index])
+                offset=max(.004*max(self.flow.body.bounds),.012*self.flow.body.chord if self.flow.body.smooth else 0)
+                sample=self.flow.local(point+offset*normal)
+                velocity=self.flow.world(self.flow.evaluate([sample])[0][0])
+                self.live.hit=(self.flow,self.flow.local(point),self.flow.local(velocity))
+                self.show_vector(point,velocity,f"Sample {offset:.4g} m outward · panel report below")
                 self.solve_probe()
             except Exception as exc:self.error(exc)
+
+        def show_vector(self,p,v,note):
+            if hasattr(self,"popup") and self.popup.winfo_exists():self.popup.destroy()
+            win=self.popup=tk.Toplevel(self.root);win.title("Point vector field");win.transient(self.root)
+            win.geometry(f"+{self.root.winfo_rootx()+300}+{self.root.winfo_rooty()+160}")
+            lines=["Global    Position m     Velocity m/s"]+[f"{k}       {x:10.4f}    {u:+11.4f}" for k,x,u in zip("XYZ",p,v)]
+            lines+=[f"Speed {np.linalg.norm(v):.4f} m/s",f"Direction {vector_text(unit(v))}" if np.linalg.norm(v)>EPS else "Direction undefined at stagnation",f"Azimuth {np.degrees(np.arctan2(v[1],v[0])):.1f}°   Elevation {np.degrees(np.arctan2(v[2],np.hypot(*v[:2]))):.1f}°",note]
+            tk.Label(win,text="\n".join(lines),bg=INK,fg="white",font=("Courier",10),justify="left",padx=14,pady=12).pack()
+            ttk.Button(win,text="Close",command=win.destroy).pack()
 
         def redraw_slice(self):
             if self.flow is None or self.tunnel_r is None:return
@@ -1606,17 +1723,25 @@ def run_gui():
             self.section(side,"BODY & FLOW")
             self.tv,self.tw=self.add_fields(side,[
                 ("Shape","Shape","Aircraft",SHAPES),("Airfoil","Wing airfoil","2412",AIRFOILS),
+                ("Flap","Flap type","None",FLAPS),("Deflection","Flap angle (°)",15,None),("Hinge","Hinge x/c",.75,None),
                 ("Size","Length / size (m)",8,None),("Span","Wing span (m)",10,None),("Chord","Mean chord (m)",1.6,None),
                 ("Speed","Freestream (m/s)",40,None),("Density","Density (kg/m³)",1.225,None),("AoA","Angle of attack (°)",5,None),
-                ("Resolution","Solver resolution",11,["9","11","13","15","17"])])
+                ("Resolution","Solver resolution",11,None)])
             self.hint(side,"Size = diameter for sphere/cylinder, edge for cube, major length for ellipsoid. Wing dimensions apply to wing / aircraft only.")
+            for entry in self.tw.values():
+                entry.bind("<Return>",lambda e:self.update_tunnel())
+            self.btn(side,"Test this profile in 2D",self.transfer_section)
+            self.btn(side,"NASA airfoil report",lambda:webbrowser.open(NASA_DATA[self.tv["Airfoil"].get()]))
+            self.axes=tk.BooleanVar(value=True);self.vortices=tk.BooleanVar(value=True)
+            ttk.Checkbutton(side,text="World XYZ axes",variable=self.axes,command=self.redraw_tunnel).pack(anchor="w")
+            ttk.Checkbutton(side,text="Wingtip vortices",variable=self.vortices,command=self.update_tunnel).pack(anchor="w")
             self.solve_button=self.btn(side,"Solve / update aircraft",self.update_tunnel,True)
             self.section(side,"SURFACE PROBE")
             vals,widgets=self.add_fields(side,[("X","Target x (m)",0,None),("Y","Target y (m)",0,None),("Z","Target z (m)",1,None),
-                ("Half","Cube half-width (m)",.12,None),("Quadrature","Quadrature order",5,["3","5","7","9"])])
+                ("Half","Cube half-width (m)",.12,None),("Quadrature","Quadrature order",5,None)])
             self.tv.update(vals)
             self.btn(side,"Snap to closest surface point",self.snap_probe)
-            self.hint(side,"Click the aircraft to select the nearest solver panel. Orange = surface; purple = exterior control cube.")
+            self.hint(side,"Click for the local world vector. Integral reports use the nearest panel. Orange = surface; purple = exterior control cube.")
             self.section(side,"DISPLAY & FORCES")
             self.tvec=tk.BooleanVar(value=False); self.tforce=tk.BooleanVar(value=False); self.tstream=tk.BooleanVar(value=True)
             ttk.Checkbutton(side,text="Show 3D velocity arrows",variable=self.tvec,command=self.redraw_tunnel).pack(anchor="w",pady=4)
@@ -1624,9 +1749,13 @@ def run_gui():
             ttk.Checkbutton(side,text="Show force arrows",variable=self.tforce,command=self.redraw_tunnel).pack(anchor="w",pady=4)
             self.trace_density,wd=self.field(side,"Streamline density","Standard",["Standard","Dense"])
             wd.bind("<<ComboboxSelected>>",lambda e:self.redraw_tunnel())
-            vals,_=self.add_fields(side,[("Mass","Object mass (kg)",800,None),("Thrust","Thrust (N)",1300,None),("ForceCL","Force CL",.63,None),("ForceCD","Force CD",.063,None),("ForceArea","Reference area (m²)",16,None)])
+            vals,force_widgets=self.add_fields(side,[("Mass","Payload (kg)",150,None),("Thrust","Thrust (N)",1300,None),("ForceCL","Force CL",.63,None),("ForceCD","Force CD",.063,None),("ForceArea","Reference area (m²)",16,None)])
             self.tv.update(vals)
-            self.hint(side,"Force arrows use the user-supplied CL/CD, reference area, weight and thrust. Set CL/CD to zero for a purely ideal-flow lesson. Aircraft transfer fills them from the estimated polar.")
+            def area_edit(event):
+                try:self.tv["Chord"].set(str(float(self.tv["ForceArea"].get())/float(self.tv["Span"].get())))
+                except (ValueError,ZeroDivisionError):pass
+            force_widgets["ForceArea"].bind("<KeyRelease>",area_edit)
+            self.hint(side,"Wing solves set CL/CD from the estimated polar and area from span × chord. Weight is payload only. Flaps use a deflected single-element surrogate.")
             self.btn(side,"Apply display / force inputs",self.redraw_tunnel)
             self.btn(side,"Export probe data (CSV)",self.export_probe)
             self.btn(side,"NASA geometry reference",lambda:webbrowser.open(NASA_GEOMETRY))
@@ -1636,7 +1765,9 @@ def run_gui():
             v=self.tv; shape=v["Shape"].get(); size=self.num(v,"Size",.1,1000); span=self.num(v,"Span",.1,1000); chord=self.num(v,"Chord",.05,500)
             if shape in ("Aircraft","Airfoil wing") and span/chord>30: raise ValueError("Teaching wing geometry supports span/chord ≤ 30.")
             if shape=="Aircraft" and (size/chord>25 or span/size>10 or chord/size>1.0): raise ValueError("Aircraft geometry aspect is outside the supported teaching mesh.")
-            return Body(shape,size,v["Airfoil"].get(),span,chord,int(v["Resolution"].get())),self.num(v,"Speed",.1,340),self.num(v,"AoA",-45,45),self.num(v,"Density",.01,5)
+            resolution=int(v["Resolution"].get())
+            if not 9<=resolution<=17:raise ValueError("Enter a mesh resolution from 9 to 17.")
+            return Body(shape,size,v["Airfoil"].get(),span,chord,resolution,v["Flap"].get(),self.num(v,"Deflection",-45,60),self.num(v,"Hinge",.55,.9),self.vortices.get()),self.num(v,"Speed",.1,340),self.num(v,"AoA",-89,89),self.num(v,"Density",.01,5)
 
         def update_tunnel(self):
             if self.t_busy:return
@@ -1650,6 +1781,7 @@ def run_gui():
                 self.was_running=self.live.running;self.live.running=False
                 def work():
                     flow=TunnelFlow(body,U,a,rho)
+                    if flow.gamma:flow.wake()
                     if traces_on:get_traces(flow,density)
                     return flow
                 self.t_future=self.t_executor.submit(work)
@@ -1662,6 +1794,10 @@ def run_gui():
             try:
                 self.flow=self.t_future.result()
                 body=self.flow.body
+                if hasattr(self,"popup") and self.popup.winfo_exists():self.popup.destroy()
+                if body.smooth:
+                    for key,value in zip(("ForceCL","ForceCD","ForceArea"),(self.flow.cl,self.flow.cd,body.span*body.chord)):
+                        self.tv[key].set(f"{value:.7g}")
                 target=np.array([-.08*body.size,0.,.075*body.size]) if body.shape=="Aircraft" else np.array([0.,0.,max(body.bounds[2],.1)])
                 self.tunnel_index=int(np.argmin(np.linalg.norm(self.flow.centers-target,axis=1)))
                 self.live.running=self.was_running
@@ -1673,17 +1809,19 @@ def run_gui():
 
         def solve_probe(self):
             v=self.tv; half=self.num(v,"Half",.0001,100); order=int(v["Quadrature"].get())
+            if not 2<=order<=9:raise ValueError("Enter a quadrature order from 2 to 9.")
             if half>4*max(self.flow.body.bounds): raise ValueError("Control cube is too large relative to the body.")
             self.busy("Integrating Gauss, Green I, Stokes and continuity…")
             self.tunnel_r=self.flow.theorems(self.tunnel_index,half,order)
-            for key,value in zip(("X","Y","Z"),self.tunnel_r["point"]): v[key].set(f"{value:.6g}")
+            for key,value in zip(("X","Y","Z"),self.flow.world(self.tunnel_r["point"])): v[key].set(f"{value:.6g}")
             self.redraw_tunnel()
 
         def snap_probe(self):
             if self.t_busy:return
             if self.flow is None: self.update_tunnel(); return
             try:
-                target=np.array([self.num(self.tv,k) for k in ("X","Y","Z")])
+                self.live.hit=(None,)
+                target=self.flow.local([self.num(self.tv,k) for k in ("X","Y","Z")])
                 self.tunnel_index=int(np.argmin(np.linalg.norm(self.flow.centers-target,axis=1))); self.solve_probe()
             except Exception as exc: self.error(exc)
 
@@ -1696,6 +1834,9 @@ def run_gui():
                 density=1 if self.trace_density.get()=="Standard" else 2
                 traces=get_traces(self.flow,density) if self.tstream.get() else []
                 first=self.live.flow is not self.flow
+                self.live.axes=self.axes.get()
+                self.live.show_wake=self.vortices.get()
+                self.stall_label.configure(text="STALL · estimated limit reached" if self.flow.stall else "Fixed wind +X   |   Γ = %.3g m²/s"%self.flow.gamma,fg="#bf3915" if self.flow.stall else TEAL)
                 self.live.set_scene(self.flow,traces,self.tunnel_r,self.tmode.get(),self.tvec.get(),self.tstream.get(),self.tforce.get(),(mass,thrust,cl,cd,area),reset=first)
                 self.redraw_slice()
                 b=self.flow.body;panels=len(self.flow.centers)
@@ -1707,7 +1848,7 @@ def run_gui():
                 if self.tforce.get():
                     dynamic=.5*self.flow.rho*self.flow.U**2*area; drag=dynamic*cd; lift=dynamic*cl
                     wind=unit(self.flow.wind); ldir=np.array([-wind[2],0,wind[0]])
-                    net=(drag-thrust)*wind+lift*ldir+np.array([0,0,-mass*9.80665])
+                    net=self.flow.world((drag-thrust)*wind+lift*ldir)+np.array([0,0,-mass*9.80665])
                     t+=f"\nFORCES · supplied coefficients: Lift = {lift:.3f} N; Drag = {drag:.3f} N; W = {mass*9.80665:.3f} N; T = {thrust:.3f} N; resultant = {vector_text(net)} N.\nThese coefficients are user inputs or transferred performance estimates; they are not the ideal pressure integral.\n"
                 if self.flow.U/343>.3: t+="\nCAUTION: Mach > 0.3; incompressible model is not appropriate."
                 self.report(self.tr,t); self.ready("Wind tunnel ready · animated advection in a solved steady field.")
@@ -1721,6 +1862,7 @@ def run_gui():
                 wr=csv.writer(f); wr.writerow(["quantity","value"])
                 wr.writerow(["shape",self.flow.body.shape]); wr.writerow(["speed_m_s",self.flow.U])
                 for key,value in self.tunnel_r.items():
+                    if key in ("point","normal","surface_v","velocity","probe","curl"):value=self.flow.world(value)
                     if key=="path": continue
                     if np.ndim(value): value=" ".join(f"{i:.12g}" for i in np.asarray(value).ravel())
                     wr.writerow([key,value])
@@ -1790,10 +1932,11 @@ def run_gui():
             self.av.update(vals); self.aw.update(w)
             self.section(side,"AIRCRAFT PARAMETERS")
             vals,w=self.add_fields(side,[("Span","Wingspan b (m)",10,None),("Area","Wing area S (m²)",16,None),("Length","Fuselage length (m)",8,None),
-                ("Mass","Empty + fuel mass (kg)",650,None),("Payload","Payload mass (kg)",150,None),("Thrust","Thrust (N)",1300,None),
-                ("Efficiency","Oswald e",.82,None)])
+                ("Payload","Payload mass (kg)",150,None),("Thrust","Thrust (N)",1300,None),
+                ])
             self.av.update(vals); self.aw.update(w)
-            self.hint(side,"Aircraft: S and b are inputs, mean chord c = S/b, aspect ratio AR = b²/S. Weight uses empty/fuel mass + payload. Section forces are per meter of span.")
+            self.hint(side,"Aircraft: S and b are inputs, mean chord c = S/b, aspect ratio AR = b²/S. Weight uses payload only. Section forces are per meter of span.")
+            self.aw["Chord"].bind("<KeyRelease>",self.chord_edit)
             self.aforce=tk.BooleanVar(value=False)
             ttk.Checkbutton(side,text="Show lift / drag / weight / thrust",variable=self.aforce,command=self.update_aero).pack(anchor="w",pady=7)
             self.btn(side,"Run angle-of-attack sweep",self.update_aero,True)
@@ -1806,25 +1949,30 @@ def run_gui():
             self.ac.mpl_connect("button_press_event",self.a_click)
             self.mode_change(False)
 
+        def chord_edit(self,event):
+            if self.av["Mode"].get()=="Aircraft":
+                try:self.av["Area"].set(str(float(self.av["Chord"].get())*float(self.av["Span"].get())))
+                except ValueError:pass
+
         def mode_change(self,event=True):
             craft=self.av["Mode"].get()=="Aircraft"
-            for key in ("Span","Area","Length","Mass","Payload","Thrust","Efficiency"):
+            for key in ("Span","Area","Length","Payload","Thrust"):
                 self.aw[key].configure(state="normal" if craft else "disabled")
-            self.aw["Chord"].configure(state="readonly" if craft else "normal")
+            self.aw["Chord"].configure(state="normal")
             if event: self.update_aero()
 
         def update_aero(self):
             try:
                 self.busy("Solving section flow and computing aerodynamic polars…")
                 v=self.av; aircraft=v["Mode"].get()=="Aircraft"; code=v["Code"].get(); flap=v["Flap"].get()
-                a=self.num(v,"Alpha",-20,30); d=self.num(v,"Deflection",0,40) if flap!="None" else 0.
+                a=self.num(v,"Alpha",-89,89); d=self.num(v,"Deflection",-45,60) if flap!="None" else 0.
                 h=self.num(v,"Hinge",.55,.90); U=self.num(v,"Speed",.1,340); rho=self.num(v,"Density",.01,5)
                 span=self.num(v,"Span",.1,1000) if aircraft else 1.
                 area=self.num(v,"Area",.01,1e6) if aircraft else self.num(v,"Chord",.02,100)
                 chord=area/span if aircraft else area; length=self.num(v,"Length",.1,1000) if aircraft else 1.
-                mass=self.num(v,"Mass",0,1e7) if aircraft else 0; payload=self.num(v,"Payload",0,1e7) if aircraft else 0
+                mass=0; payload=self.num(v,"Payload",0,1e7) if aircraft else 0
                 thrust=self.num(v,"Thrust",0,1e8) if aircraft else 0
-                e=self.num(v,"Efficiency",.2,1) if aircraft else .82
+                e=.82
                 if aircraft:
                     v["Chord"].set(f"{chord:.6g}")
                     if not .5<=span**2/area<=50: raise ValueError("Aspect ratio outside educational model range 0.5–50.")
@@ -1837,6 +1985,8 @@ def run_gui():
                 self.aero_state=(p,U,a,code,flap,d,h,aircraft,span,area,length,e)
                 ref=self.reference if self.reference_key==(code,flap,d,h,aircraft) else None
                 self.aax=plot_aero(self.af,self.panel,*self.aero_state,self.aforce.get(),reference=ref)
+                if coefficients(a,code,flap,d,h,p["re"],p["ar"],with_stall=True)[-1]:
+                    self.aax.text(.02,.94,"STALL · estimated",transform=self.aax.transAxes,va="top",color="white",bbox=dict(fc="#ae371a"),zorder=15)
                 txt=aero_text(self.panel,p,a,code,flap,d,aircraft)
                 if ref is not None: txt+=f"\nReference overlay: {self.reference_name} (user-imported; check matching Re, Mach and flap settings). Normalized headers alpha_deg, cl, cd."
                 self.report(self.ar,txt)
@@ -1845,13 +1995,13 @@ def run_gui():
 
         def a_click(self,event):
             if self.panel is None or self.aero_state is None or event.inaxes!=getattr(self,"aax",None) or event.button!=1 or self.at.mode: return
-            pt=np.array([event.xdata,event.ydata])
+            pt=rotate2(np.array([event.xdata,event.ydata])-[.25,0],self.aero_state[2])+[.25,0]
             i=np.argmin(np.linalg.norm(self.panel.c-pt,axis=1))
-            self.aax.scatter(*self.panel.c[i],marker="+",s=90,lw=2.5,c=ORANGE,zorder=12)
+            self.aax.scatter(*(rotate2(self.panel.c[i]-[.25,0],-self.aero_state[2])+[.25,0]),marker="+",s=90,lw=2.5,c=ORANGE,zorder=12)
             p,U,a,code,flap,d,h,aircraft,*_=self.aero_state
             text=aero_text(self.panel,p,a,code,flap,d,aircraft)
             vel=self.panel.t[i]*self.panel.vt[i]*U
-            text+=f"\n\nSELECTED SECTION PANEL\nx/c,z/c = {vector_text(self.panel.c[i])};  V = {vector_text(vel)} m/s;  Cp = {self.panel.cp[i]:+.4f};  V·n ≈ {vel@self.panel.n[i]:.3e} m/s."
+            text+=f"\n\nSELECTED SECTION PANEL\nx/c,z/c = {vector_text(rotate2(self.panel.c[i]-[.25,0],-a)+[.25,0])};  V = {vector_text(rotate2(vel,-a))} m/s;  Cp = {self.panel.cp[i]:+.4f};  V·n ≈ {vel@self.panel.n[i]:.3e} m/s."
             self.report(self.ar,text); self.ac.draw_idle()
 
         def import_reference(self):
@@ -1895,13 +2045,120 @@ def run_gui():
             if self.aero_state is None:self.update_aero()
             if self.aero_state is None:return
             p,U,a,code,flap,d,h,aircraft,span,area,length,e=self.aero_state
-            if flap!="None":
-                messagebox.showinfo("3D geometry","The 3D tunnel uses the clean smooth wing. Flap effects are available in the 2D airfoil and coefficient model.")
-            vals={"Shape":"Aircraft" if aircraft else "Airfoil wing","Airfoil":code,"Size":length if aircraft else p["chord"],
+            vals={"Flap":flap,"Deflection":d,"Hinge":h,"Shape":"Aircraft" if aircraft else "Airfoil wing","Airfoil":code,"Size":length if aircraft else p["chord"],
                   "Chord":p["chord"],"Span":span if aircraft else p["chord"]*3,"Speed":U,"Density":self.av["Density"].get(),"AoA":a,
                   "Mass":p["weight"]/9.80665,"Thrust":p["thrust"],"ForceCL":p["cl"],"ForceCD":p["cd"],"ForceArea":area if aircraft else p["chord"]**2*3,"Half":min(p["chord"]*.15,.35)}
             for key,value in vals.items(): self.tv[key].set(str(value))
             self.nb.select(0); self.update_tunnel()
+
+        def build_section(self):
+            tab,side,self.sf,self.sc,self.sr,self.st=self.new_tab("  2D Airfoil  ")
+            self.section_state=None
+            self.section_play=tk.BooleanVar(value=True)
+            self.root.after(90,self.section_tick)
+            self.section(side,"SECTION WIND TUNNEL")
+            self.sv,self.sw=self.add_fields(side,[("Airfoil","NACA","2412",AIRFOILS),("Flap","Flap","None",FLAPS),("Deflection","Flap angle (°)",15,None),("Hinge","Hinge x/c",.75,None),("AoA","Body pitch (°)",5,None),("Chord","Chord (m)",1.6,None),("Speed","Speed (m/s)",40,None),("Density","Density (kg/m³)",1.225,None)])
+            self.sopts={}
+            for label in ("Streamlines","Bound circulation","Pressure coloring"):
+                var=self.sopts[label]=tk.BooleanVar(value=True)
+                ttk.Checkbutton(side,text=label,variable=var,command=self.solve_section).pack(anchor="w")
+            ttk.Checkbutton(side,text="Animate particles",variable=self.section_play).pack(anchor="w")
+            self.btn(side,"Solve section",self.solve_section,True)
+            self.btn(side,"NASA profile report",lambda:webbrowser.open(NASA_DATA[self.sv["Airfoil"].get()]))
+            self.hint(side,"Wind stays along +X. Click the surface or fluid to inspect velocity. Flaps use a single deflected section. The inviscid flow remains attached beyond estimated stall.")
+            self.sc.mpl_connect("button_press_event",self.section_click)
+            self.sc.mpl_connect("draw_event",self.save_section_background)
+
+        def save_section_background(self,event):
+            if self.section_state:
+                self.section_bg=self.sc.copy_from_bbox(self.section_state[0].bbox)
+
+            for key,w in self.sw.items():
+                w.bind("<<ComboboxSelected>>" if key in ("Airfoil","Flap") else "<Return>",lambda e:self.solve_section())
+
+        def section_tick(self):
+            if self.section_state and self.nb.index(self.nb.select())==3 and self.section_play.get() and self.sopts["Streamlines"].get():
+                ax,panel,c,U,a=self.section_state
+                q=self.particles
+                dt=min(.045,.075*.18*U/c)
+                def velocity(points):
+                    return rotate2(panel.velocity(rotate2(points,a)+[.25,0]),-a)
+                mid=q+.5*dt*velocity(q)
+                q+=dt*velocity(mid)
+                reset=(q[:,0]>1.55)|(q[:,0]<-1.1)|(abs(q[:,1])>.9)|panel.inside(rotate2(q,a)+[.25,0])|panel.inside(rotate2(mid,a)+[.25,0])
+                q[reset,0]=-1.09;q[reset,1]=self.seed_z[reset]
+                self.dots.set_offsets(q)
+                if self.section_bg is not None:
+                    self.sc.restore_region(self.section_bg)
+                    ax.draw_artist(self.dots)
+                    self.sc.blit(ax.bbox)
+            self.root.after(75,self.section_tick)
+
+        def transfer_section(self):
+            for key,var in self.sv.items():var.set(self.tv[key].get())
+            self.nb.select(3);self.solve_section()
+
+        def solve_section(self):
+            try:
+                v=self.sv;code=v["Airfoil"].get(); flap=v["Flap"].get()
+                d=self.num(v,"Deflection",-45,60);h=self.num(v,"Hinge",.55,.9)
+                a=self.num(v,"AoA",-89,89);c=self.num(v,"Chord",.05,500)
+                U=self.num(v,"Speed",.1,340);rho=self.num(v,"Density",.01,5)
+                panel=AirfoilPanel(code,flap,d,h).set_angle(a)
+                Re=rho*U*c/1.81e-5
+                cl,cd,ld,_,stall=coefficients(a,code,flap,d,h,Re,with_stall=True)
+                self.sf.clear();ax,cp=self.sf.subplots(2,1,gridspec_kw={"height_ratios":[2.2,1]})
+                poly=rotate2(panel.poly-[.25,0],-a)
+                x=np.linspace(-1.1,1.55,116);z=np.linspace(-.9,.9,82)
+                X,Z=np.meshgrid(x,z);pts=rotate2(np.c_[X.ravel(),Z.ravel()],a)+[.25,0]
+                inside=panel.inside(pts);vel=rotate2(panel.velocity(pts),-a);vel[inside]=np.nan
+                vx,vz=vel.T.reshape(2,*X.shape)
+                ax.set_facecolor(INK)
+                if self.sopts["Streamlines"].get():
+                    ax.streamplot(x,z,vx,vz,density=1.25,color="#48bfc6",linewidth=.9,arrowsize=.85)
+                ax.fill(*poly.T,color="#d7e8ee",zorder=4)
+                if self.sopts["Pressure coloring"].get():
+                    from matplotlib.collections import LineCollection
+                    lines=LineCollection(np.stack([poly[:-1],poly[1:]],axis=1),array=panel.cp,cmap="coolwarm",linewidths=3,zorder=5)
+                    lines.set_clim(-2,1);ax.add_collection(lines);self.sf.colorbar(lines,ax=ax,label="Cp",shrink=.7)
+                gamma=panel.gamma*panel.length.sum()*c*U
+                if self.sopts["Bound circulation"].get() and abs(gamma)>1e-8:
+                    t=np.linspace(.5,5.75,90)*np.sign(gamma)
+                    loop=np.c_[.22+.59*np.cos(t),.59*np.sin(t)]
+                    ax.plot(*loop.T,color="#ce8cff",ls="--")
+                    ax.annotate("",xy=loop[-1],xytext=loop[-4],arrowprops=dict(arrowstyle="-|>",color="#ce8cff"))
+                ax.set(aspect="equal",xlabel="X/c",ylabel="Z/c",xlim=(-1.1,1.55),ylim=(-.9,.9))
+                style_axis(ax,f"NACA {code}   •   α {a:g}°   •   U∞ → +X")
+                if stall:ax.text(.02,.88,"STALL · estimated",transform=ax.transAxes,color="white",bbox=dict(fc="#b53415"),zorder=8)
+                k=len(panel.c)//2
+                for sl,col,name in [(slice(None,k),BLUE,"Upper"),(slice(k,None),ORANGE,"Lower")]:
+                    cp.plot(panel.c[sl,0],panel.cp[sl],color=col,label=name)
+                cp.invert_yaxis();cp.legend();cp.set(xlabel="Body x/c",ylabel="Cp");style_axis(cp,"Surface pressure")
+                ax.set_facecolor(INK)
+                self.seed_z=np.tile(np.linspace(-.76,.76,21),3)
+                self.particles=np.c_[-1.08+np.arange(len(self.seed_z))*.61803399%1.,self.seed_z]
+                self.section_bg=None
+                self.dots=ax.scatter([],[],s=6,color="#eeffff",zorder=3,animated=True)
+                self.section_state=(ax,panel,c,U,a)
+                self.section_info=("STALL · estimated limit reached\\n" if stall else "")+f"Inviscid Cl {panel.cl:.4f}   Γ {gamma:.4f} m²/s   Re {Re:.3g}   Normal residual {panel.bc*U:.2e} m/s\\nEstimated CL {cl:.4f}   CD {cd:.4f}   L/D {ld:.3f}"
+                self.report(self.sr,self.section_info);self.sc.draw_idle()
+            except Exception as exc:self.error(exc)
+
+        def section_click(self,event):
+            if not self.section_state or self.st.mode or event.button!=1:return
+            ax,panel,c,U,a=self.section_state
+            if event.inaxes!=ax:return
+            q=rotate2([event.xdata,event.ydata],a)+[.25,0]
+            nearest=panel.a+np.clip(np.sum((q-panel.a)*panel.t,axis=1),0,panel.length)[:,None]*panel.t
+            dist=np.linalg.norm(nearest-q,axis=1);i=dist.argmin()
+            if panel.inside(q[None])[0] or dist[i]<.015:
+                q=nearest[i];vel=panel.t[i]*panel.vt[i]
+            else:vel=panel.velocity(q[None])[0]
+            x,z=rotate2(q-[.25,0],-a);vx,vz=rotate2(vel,-a)*U
+            if getattr(self,"section_marker",None) is not None and self.section_marker.axes is ax:self.section_marker.remove()
+            self.section_marker=ax.quiver(x,z,vx,vz,color="#ffab32",scale=U*6,zorder=9)
+            self.sc.draw_idle();self.show_vector(np.array([x*c,0,z*c]),np.array([vx,0,vz]),f"Section Cp {1-vel@vel:.4f}")
+            self.report(self.sr,self.section_info+f"\\nX {x*c:.4g} m   Z {z*c:.4g} m   Vx {vx:.4g} m/s   Vz {vz:.4g} m/s   Cp {1-vel@vel:.4f}")
 
         def build_guide(self):
             tab=ttk.Frame(self.nb); self.nb.add(tab,text="  Theory & NASA Sources  ")
@@ -1965,6 +2222,16 @@ def self_test():
     """Numerical regression tests; no display needed."""
     import time
     start=__import__("time").perf_counter()
+    for angle in (-25.,0.,24.5):
+        assert bool(coefficients(angle,"2412",with_stall=True)[-1])==(angle!=0)
+    test=TunnelFlow(Body("Airfoil wing",2,"4412",10,1.6,9,"Plain",15,.75,True),40,8.5)
+    assert np.allclose(test.world(test.wind),[40,0,0])
+    assert np.allclose(test.local(test.world(test.centers)),test.centers)
+    assert abs(test.gamma)>0 and len(test.wake())==6 and test.body.open_edges==0
+    assert all(np.isfinite(line).all() for line,_,_ in test.wake())
+    report=test.theorems(0,.05,3)
+    assert np.isfinite(report["green_volume"]) and np.isfinite(report["stokes_line"])
+    print("PASS: fixed wind, XYZ transforms, flapped closed wing, six vortex paths and positive/negative stall.")
     # Analytical 2D checks: gradient of potential + rotated gradient of stream function.
     for kind in ["Uniform flow","Point source","Point sink","Free vortex","Doublet","Superposition","Uniform + doublet (cylinder)"]:
         m=Elementary(kind,8,21,11,13,9)

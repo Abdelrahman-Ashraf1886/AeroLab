@@ -1,6 +1,6 @@
 # AeroLab — Live Aerodynamics Laboratory
 
-## V3 browser release
+## AeroLab V3 for desktop and browser
 
 [Launch V3 wind tunnel and airfoil tests](https://abdelrahman-ashraf1886.github.io/AeroLab/test-v3.html)
 
@@ -9,17 +9,19 @@
 - Dedicated 2D Hess–Smith airfoil tunnel, surface Cp graphs, circulation and clickable point velocity.
 - World XYZ axes, exact visible-triangle picking, local velocity components/direction, flux, divergence and curl sampled outside the mesh, and estimated stall alerts.
 - Elementary flows: blue dotted stream function and orange solid velocity potential.
-- Payload-only weight and internal fixed efficiency in the browser; the desktop Python V2 interface is retained below.
+- Both editions use payload-only weight and fixed internal efficiency (0.82).
 
 The browser solver is steady, incompressible and educational. Stall envelopes and aerodynamic polars are estimates, not measured NASA data or separated-flow CFD. Flap types use a single-element deflection surrogate; slot gaps are not represented. NASA links are publication references. Numerical regression: `node tools/verify-v3.cjs`. Full integral-theorem quadrature is available in the Python desktop edition.
 
-## Python desktop V2
+## Python desktop V3
 
-A Python desktop simulation for aerospace students. Version 2 replaces the
-voxelized aircraft with smooth parameterized geometry, a triangular potential
-flow solver, and a depth-correct live VTK wind-tunnel viewport. Existing vector
-calculus, elementary flows, airfoil/flap analysis, performance graphs, NASA
-references and CSV exports remain available.
+Run the native Tk, VTK and Matplotlib application offline. The browser and desktop editions use independent implementations and mesh resolutions. Numerical results can differ.
+
+1. In **Live Wind Tunnel**, select Aircraft or Airfoil wing. Choose the NACA profile, flap type, hinge and deflection. Type an incidence and press Enter or **Solve / update aircraft**. The solver uses body coordinates internally and transforms the scene, slice, targets, output vectors and exports to a fixed world frame.
+2. Toggle **Wingtip vortices** to solve with or without a regularized horseshoe vortex. Purple wake trajectories follow the combined field. The XYZ indicator follows the camera.
+3. Click the surface for a vector popup. It gives the clicked coordinates and velocity a small distance outward from the rendered skin. The integrated theorem report uses the closest solver panel. The meshes differ, so the two readings need not agree. Green’s identity and scalar potential use the uniform and source contributions. Gauss and Stokes include the vortex when enabled.
+4. Select **Test this profile in 2D** to copy the settings into **2D Airfoil**. Explore moving particles, streamlines, bound circulation, surface pressure and the upper/lower Cp curves. Click the airfoil or fluid. The pressure plot uses body coordinates while the velocity popup uses world coordinates.
+5. The tunnel, section and performance views show **STALL** at either estimated limit. The inviscid field continues past stall and cannot predict flow separation. Choose **2D Potential Flows** to compare blue dotted ψ and orange solid φ contours.
 
 ## Install and launch
 
@@ -53,7 +55,7 @@ square-panel discretization; the sphere retains its analytical solution.
   attack and mesh resolution; click **Solve / update aircraft**. The
   background solver computes the steady field and 3D streamlines.
 * **Pause flow / Play flow** controls tracer advection. Adjust the animation
-  multiplier from 0.05× to 1× of computed physical travel time.
+  multiplier from 0.001× to 10× of computed physical travel time.
 * Drag left button to orbit; right drag to pan; scroll the wheel to zoom;
   select Perspective, Top, Side, Front or Rear from the camera list.
 * Select Aircraft finish or Pressure coefficient; both use the same geometry.
@@ -85,15 +87,14 @@ NACA 0012, 2412, and 4412, with NASA-specific source links. Plain, split,
 slotted and Fowler flap configurations; hinge location and deflection.
 The 2D Hess–Smith panel solver enforces the Kutta condition and calculates
 section pressure/velocity. Lift, drag and L/D graphs cover -20° to +30°.
-Aircraft mode uses wingspan, area, length, empty/fuel mass, payload, thrust
-and Oswald efficiency. The mean chord is calculated consistently as S/b.
+Aircraft mode uses wingspan, area, length, payload and thrust. The mean chord is calculated consistently as S/b.
 The 2D planform now reflects the tapered 3D wing dimensions.
 
 The built-in NASA results are linked publications, not digitized polars.
 Import your own comparison data CSV (header `alpha_deg,cl,cd`; positive CD)
 to overlay reference measurements under matching conditions. Export AoA
 sweep and numerical Cp CSVs. Send the aircraft to the 3D tunnel from the
-performance tab; the 3D geometry is currently a clean wing.
+performance tab; the 3D wing uses the same deflected section approximation.
 
 ## 4. Physics / verification
 
@@ -102,12 +103,7 @@ aircraft/wing surfaces, exact constant-source triangular panel velocity and
 potential integrals are solved with an area-weighted zero net source constraint.
 The display uses a separate high-detail analytic component loft for clean
 edges; the coarser closed union mesh supplies the aerodynamic field, so probe
-location and surface shading are discretized approximations. The model does
-not add time-dependent turbulence, viscous wakes, wingtip circulation,
-stall, compressibility, or 3D flap flow. The moving streamlines are real-time
-advection of the solved steady velocity field, not real-time unsteady CFD.
-The 3D source-only pressure field cannot predict actual lift of a finite wing.
-The 2D section and low-order performance curves have independent models.
+location and surface shading are discretized approximations. Wingtip circulation depends on the estimated lift coefficient. The model omits time-dependent turbulence, viscous wakes, compressibility and multi-element gaps. Tracers follow a steady field. The low-order lift and drag curves are separate from pressure integration.
 
 Reports show no-penetration residual and numerical quadrature differences.
 For high angles or Reynolds/Mach regimes outside the model, use measured data
@@ -142,23 +138,4 @@ does not require internet except to open the NASA source links.
 
 Live test: **https://abdelrahman-ashraf1886.github.io/AeroLab/test.html**
 
-The static browser edition features GPU-rendered mesh geometry, animated
-solver-derived streamlines, interactive camera and surface probes, six AoA
-presets for each of the six geometries, speed/density scaling, aerodynamic
-polar estimates, flap diagrams, and interactive elementary flow contours.
-It uses compact gzip data exported directly by the Python panel solver. It
-does not require a server or send inputs over the network. It does not
-re-solve arbitrary 3D geometry or perform arbitrary theorem quadrature;
-those capabilities remain in the desktop edition.
-
-To regenerate the browser datasets:
-
-```sh
-python tools/export_web_data.py
-python -m http.server 8000 --directory docs
-```
-
-Open http://localhost:8000/. A modern browser with gzip DecompressionStream support is required.
-WebGL2 provides GPU acceleration; a depth-aware Canvas software fallback is
-used where WebGL is unavailable. The export uses the same fixed
-NACA 2412 airframe as the default desktop experiment.
+The browser edition solves the current geometry in a worker using compressed meshes. To run locally, use `python -m http.server 8000 --directory docs` and open http://localhost:8000/. Run `node tools/verify-v3.cjs` for the separate browser regression suite.
